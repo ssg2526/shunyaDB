@@ -7,24 +7,25 @@ import (
 var ShunyaConfigs *ShunyaDBConfig
 
 type ShunyaDBConfig struct {
-	Host                     string `mapstructure:"host"`
-	Port                     int    `mapstructure:"port"`
-	WALDir                   string `mapstructure:"wal_dir"`
-	WALShouldFsync           bool   `mapstructure:"wal_should_fsync"`
-	WALBufSyncIntervalMillis int    `mapstructure:"wal_flush_interval_millis"`
-	WALMaxSegmentSize        int    `mapstructure:"wal_max_segment_size"`
-	WALWriteBufferSize       int    `mapstructure:"wal_write_buffer_size"`
-	MemTableType             string `mapstructure:"mem_table_type"`
-	DataDir                  string `mapstructure:"data_dir"`
-	ManifestDir              string `mapstructure:"manifest_dir"`
-	SSTWriteBufferSize       int    `mapstructure:"sst_write_buffer_size"`
-	FlushQueueSize           int    `mapstructure:"max_flush_queue_size"`
-	IdleFlushIntervalMillis  int    `mapstructure:"idle_flush_interval_millis"`
-	ManifestWriteBufferSize  int    `mapstructure:"manifest_write_buffer_size"`
-	MaxSSTLevel              int    `mapstructure:"max_sst_levels"`
-	OpenSstLRUSize           int    `mapstructure:"open_sst_cache_size"`
-	BlockCacheSizeByte       int    `mapstructure:"block_cache_size_byte"`
-	SSTIndexCacheSizeByte    int    `mapstructure:"sst_index_cache_size"`
+	Host                      string `mapstructure:"host"`
+	Port                      int    `mapstructure:"port"`
+	WALDir                    string `mapstructure:"wal_dir"`
+	WALShouldFsync            bool   `mapstructure:"wal_should_fsync"`
+	WALBufSyncIntervalMillis  int    `mapstructure:"wal_flush_interval_millis"`
+	WALMaxSegmentSize         int    `mapstructure:"wal_max_segment_size"`
+	WALWriteBufferSize        int    `mapstructure:"wal_write_buffer_size"`
+	MemTableType              string `mapstructure:"mem_table_type"`
+	DataDir                   string `mapstructure:"data_dir"`
+	ManifestDir               string `mapstructure:"manifest_dir"`
+	SSTWriteBufferSize        int    `mapstructure:"sst_write_buffer_size"`
+	FlushQueueSize            int    `mapstructure:"max_flush_queue_size"`
+	IdleFlushIntervalMillis   int    `mapstructure:"idle_flush_interval_millis"`
+	ManifestWriteBufferSize   int    `mapstructure:"manifest_write_buffer_size"`
+	MaxSSTLevel               int    `mapstructure:"max_sst_levels"`
+	OpenSstLRUSize            int    `mapstructure:"open_sst_cache_size"`
+	BlockCacheSizeByte        int    `mapstructure:"block_cache_size_byte"`
+	SSTIndexCacheSizeByte     int    `mapstructure:"sst_index_cache_size"`
+	SSTableFlushThresholdByte int    `mapstructure:"sst_flush_threshold_bytes"`
 }
 
 func InitConfig() {

@@ -45,23 +45,35 @@ func (storage *Storage) StartIdleFlushWorker(maxLifetime time.Duration) {
 func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
 	newFileNum := atomic.AddUint64(&storage.manifest.maxSStFileNum, 1)
 	sstable := sstable.OpenSSTable(newFileNum)
-	flushResult := sstable.Flush(memTable)
+
+	it := memTable.NewRawIterator()
+
+	it.First()
+	for it.Valid() {
+		sstable.FlushStream(it)
+		it.Next()
+	}
+	sstable.FinishFlush()
+
+	// flushResult := sstable.Flush(memTable)
 
 	manifestOps := make([]ManifestOp, 1)
 	manifestOps[0] = ManifestOp{
-		minKey:     flushResult.MinKey,
-		maxKey:     flushResult.MaxKey,
+		minKey:     sstable.MinKey,
+		maxKey:     sstable.MaxKey,
 		sstFileNum: newFileNum,
 		entryType:  contsants.PutEntry,
 		level:      uint32(0),
-		minLsn:     flushResult.MinLsn,
-		maxLsn:     flushResult.MaxLsn,
+		minLsn:     sstable.MinLsn,
+		maxLsn:     sstable.MaxLsn,
 	}
 	//TODO: rotate manifest on size full
 	err := storage.manifest.AppendToManifest(&ManifestEntry{manifestOps: manifestOps})
 	if err != nil {
 		fmt.Println("append to manifest err", err)
 	}
+
+	sstable.Close()
 
 	storage.mu.Lock()
 	defer storage.mu.Unlock()
