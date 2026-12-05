@@ -14,16 +14,3 @@ type Iterator interface {
 	Value() []byte
 	Close()
 }
-
-type Version struct {
-	Value     []byte
-	Lsn       constants.LsnType
-	EntryType constants.EntryType
-}
-
-// type VersionedIterator interface {
-// 	Valid() bool
-// 	Next()
-// 	Key() []byte
-// 	Versions() []Version
-// }

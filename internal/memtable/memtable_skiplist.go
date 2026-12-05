@@ -34,10 +34,6 @@ func (memSkiplist *MemSkiplist) NewRawIterator() iterator.Iterator {
 	return memSkiplist.skiplist.NewSkipListIterator()
 }
 
-// func (memSkiplist *MemSkiplist) NewVersionedIterator() iterator.VersionedIterator {
-// 	return memSkiplist.skiplist.NewFlushIterator()
-// }
-
 func (memSkiplist *MemSkiplist) RegisterReader(lsn constants.LsnType) {
 	memSkiplist.baseMemtable.RegisterReader(lsn)
 }

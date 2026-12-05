@@ -13,7 +13,6 @@ type Memtable interface {
 	Get(key []byte, lsn constants.LsnType) ([]byte, constants.LookupResult)
 	Put(key []byte, value []byte, lsn constants.LsnType, entryType constants.EntryType) []byte
 	NewRawIterator() iterator.Iterator
-	// NewVersionedIterator() iterator.VersionedIterator
 	Size() int
 	Freeze()
 	GetCreationTime() time.Time

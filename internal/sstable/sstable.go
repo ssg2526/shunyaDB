@@ -18,7 +18,6 @@ import (
 	"github.com/ssg2526/shunya/config"
 	constants "github.com/ssg2526/shunya/internal/constants"
 	"github.com/ssg2526/shunya/internal/iterator"
-	"github.com/ssg2526/shunya/internal/memtable"
 )
 
 const (
@@ -31,7 +30,7 @@ type SSTable struct {
 	headerOffset  uint32
 	footerOffset  uint32
 	dataOffset    uint32
-	sstFileNum    uint64
+	SstFileNum    uint64
 	sstIndex      *SSTIndex
 	currBlock     *SSTBlock
 	currBlockSize int
@@ -98,7 +97,7 @@ func OpenSSTable(fileNum uint64) *SSTable {
 	sstable := &SSTable{
 		sstFile:    sstFile,
 		bufWriter:  bufio.NewWriterSize(sstFile, config.ShunyaConfigs.SSTWriteBufferSize),
-		sstFileNum: fileNum,
+		SstFileNum: fileNum,
 	}
 
 	return sstable
@@ -124,92 +123,92 @@ func (sstable *SSTable) Close() {
 	sstable.sstFile.Close()
 }
 
-func (sstable *SSTable) Flush(memtable memtable.Memtable) FlushResult {
+// func (sstable *SSTable) Flush(memtable memtable.Memtable) FlushResult {
 
-	blockEntries := make([]SSTBlockEntry, 0)
-	indexEntries := make([]SSTIndexEntry, 0)
-	it := memtable.NewRawIterator()
-	it.First()
-	blockSize := 0
-	minLsn := constants.LsnType(math.MaxInt64)
-	maxLsn := constants.LsnType(0)
-	maxKey := []byte(nil)
-	offset := uint32(0)
-	for it.Valid() {
+// 	blockEntries := make([]SSTBlockEntry, 0)
+// 	indexEntries := make([]SSTIndexEntry, 0)
+// 	it := memtable.NewRawIterator()
+// 	it.First()
+// 	blockSize := 0
+// 	minLsn := constants.LsnType(math.MaxInt64)
+// 	maxLsn := constants.LsnType(0)
+// 	maxKey := []byte(nil)
+// 	offset := uint32(0)
+// 	for it.Valid() {
 
-		minLsn = min(it.Key().Lsn, minLsn)
-		maxLsn = max(it.Key().Lsn, maxLsn)
+// 		minLsn = min(it.Key().Lsn, minLsn)
+// 		maxLsn = max(it.Key().Lsn, maxLsn)
 
-		sstBlockEntry := SSTBlockEntry{
-			internalKey: it.Key(),
-			value:       it.Value(),
-		}
-		blockEntries = append(blockEntries, sstBlockEntry)
-		blockSize += KEY_VAL_LEN_SIZE + len(it.Key().Key) + LSN_SIZE + ENTRY_TYPE_SIZE + len(it.Value())
-		if blockSize >= SSTABLE_BLOCK_SIZE_BYTES {
-			sstBlock := &SSTBlock{
-				EntryCount: uint32(len(blockEntries)),
-				Entries:    blockEntries,
-			}
-			marshalledData := MarshalSSTDataBlock(sstBlock)
-			sstable.bufWriter.Write(marshalledData)
+// 		sstBlockEntry := SSTBlockEntry{
+// 			internalKey: it.Key(),
+// 			value:       it.Value(),
+// 		}
+// 		blockEntries = append(blockEntries, sstBlockEntry)
+// 		blockSize += KEY_VAL_LEN_SIZE + len(it.Key().Key) + LSN_SIZE + ENTRY_TYPE_SIZE + len(it.Value())
+// 		if blockSize >= SSTABLE_BLOCK_SIZE_BYTES {
+// 			sstBlock := &SSTBlock{
+// 				EntryCount: uint32(len(blockEntries)),
+// 				Entries:    blockEntries,
+// 			}
+// 			marshalledData := MarshalSSTDataBlock(sstBlock)
+// 			sstable.bufWriter.Write(marshalledData)
 
-			indexEntry := SSTIndexEntry{
-				BlockLen:    sstBlock.BlockLen,
-				BlockOffset: offset,
-				Key:         sstBlock.Entries[0].internalKey.Key,
-				Lsn:         sstBlock.Entries[0].internalKey.Lsn,
-			}
-			offset += sstBlock.BlockLen
-			indexEntries = append(indexEntries, indexEntry)
+// 			indexEntry := SSTIndexEntry{
+// 				BlockLen:    sstBlock.BlockLen,
+// 				BlockOffset: offset,
+// 				Key:         sstBlock.Entries[0].internalKey.Key,
+// 				Lsn:         sstBlock.Entries[0].internalKey.Lsn,
+// 			}
+// 			offset += sstBlock.BlockLen
+// 			indexEntries = append(indexEntries, indexEntry)
 
-			blockSize = 0
-			blockEntries = make([]SSTBlockEntry, 0)
-		}
-		maxKey = it.Key().Key
+// 			blockSize = 0
+// 			blockEntries = make([]SSTBlockEntry, 0)
+// 		}
+// 		maxKey = it.Key().Key
 
-		it.Next()
-	}
-	if blockSize > 0 {
-		sstBlock := &SSTBlock{
-			EntryCount: uint32(len(blockEntries)),
-			Entries:    blockEntries,
-		}
-		marshalledData := MarshalSSTDataBlock(sstBlock)
-		sstable.bufWriter.Write(marshalledData)
+// 		it.Next()
+// 	}
+// 	if blockSize > 0 {
+// 		sstBlock := &SSTBlock{
+// 			EntryCount: uint32(len(blockEntries)),
+// 			Entries:    blockEntries,
+// 		}
+// 		marshalledData := MarshalSSTDataBlock(sstBlock)
+// 		sstable.bufWriter.Write(marshalledData)
 
-		indexEntry := SSTIndexEntry{
-			BlockLen:    sstBlock.BlockLen,
-			BlockOffset: offset,
-			Key:         sstBlock.Entries[0].internalKey.Key,
-			Lsn:         sstBlock.Entries[0].internalKey.Lsn,
-		}
-		offset += sstBlock.BlockLen
-		indexEntries = append(indexEntries, indexEntry)
-	}
-	sstIndex := &SSTIndex{
-		IndexEntries: indexEntries,
-	}
-	marshalledIndexData := MarshalSSTIndex(sstIndex)
-	sstable.bufWriter.Write(marshalledIndexData)
+// 		indexEntry := SSTIndexEntry{
+// 			BlockLen:    sstBlock.BlockLen,
+// 			BlockOffset: offset,
+// 			Key:         sstBlock.Entries[0].internalKey.Key,
+// 			Lsn:         sstBlock.Entries[0].internalKey.Lsn,
+// 		}
+// 		offset += sstBlock.BlockLen
+// 		indexEntries = append(indexEntries, indexEntry)
+// 	}
+// 	sstIndex := &SSTIndex{
+// 		IndexEntries: indexEntries,
+// 	}
+// 	marshalledIndexData := MarshalSSTIndex(sstIndex)
+// 	sstable.bufWriter.Write(marshalledIndexData)
 
-	sstFooter := &SSTFooter{
-		indexOffset: offset,
-		indexSize:   sstIndex.IndexSize,
-		version:     VERSION,
-	}
-	marshalledFooterData := MarshalSSTFooter(sstFooter)
-	sstable.bufWriter.Write(marshalledFooterData)
-	sstable.bufWriter.Flush()
+// 	sstFooter := &SSTFooter{
+// 		indexOffset: offset,
+// 		indexSize:   sstIndex.IndexSize,
+// 		version:     VERSION,
+// 	}
+// 	marshalledFooterData := MarshalSSTFooter(sstFooter)
+// 	sstable.bufWriter.Write(marshalledFooterData)
+// 	sstable.bufWriter.Flush()
 
-	return FlushResult{
-		MinKey: sstIndex.IndexEntries[0].Key,
-		MaxKey: maxKey,
-		MinLsn: minLsn,
-		MaxLsn: maxLsn,
-	}
+// 	return FlushResult{
+// 		MinKey: sstIndex.IndexEntries[0].Key,
+// 		MaxKey: maxKey,
+// 		MinLsn: minLsn,
+// 		MaxLsn: maxLsn,
+// 	}
 
-}
+// }
 
 func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 	if sstable.currBlock == nil {
@@ -291,6 +290,7 @@ func (sstable *SSTable) FinishFlush() {
 	sstIndex := &SSTIndex{
 		IndexEntries: sstable.sstIndex.IndexEntries,
 	}
+	sstable.MinKey = sstIndex.IndexEntries[0].Key
 	marshalledIndexData := MarshalSSTIndex(sstIndex)
 	sstable.bufWriter.Write(marshalledIndexData)
 
@@ -302,6 +302,7 @@ func (sstable *SSTable) FinishFlush() {
 	marshalledFooterData := MarshalSSTFooter(sstFooter)
 	sstable.bufWriter.Write(marshalledFooterData)
 	sstable.bufWriter.Flush()
+	sstable.sstFile.Sync()
 }
 
 func compareInternalKey(key []byte, lsn constants.LsnType, targetKey []byte, targetLsn constants.LsnType) int {
