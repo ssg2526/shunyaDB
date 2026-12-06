@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"sync/atomic"
 
 	"github.com/ssg2526/shunya/internal/compaction"
@@ -9,6 +10,19 @@ import (
 	"github.com/ssg2526/shunya/internal/iterator"
 	"github.com/ssg2526/shunya/internal/sstable"
 )
+
+type CompactionPicker interface {
+	Pick(levels [][]sstable.SSTableMeta) *compaction.Plan
+}
+
+func newPicker(strategy constants.CompactionStrategy) (CompactionPicker, error) {
+	switch strategy {
+	case constants.Level:
+		return compaction.NewLevelPicker(), nil
+	default:
+		return nil, errors.New("unknown compaction strategy")
+	}
+}
 
 func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 	sstIterators := make([]iterator.Iterator, 0)

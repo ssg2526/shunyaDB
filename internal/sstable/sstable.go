@@ -41,6 +41,14 @@ type SSTable struct {
 	MaxLsn        constants.LsnType
 }
 
+type SSTableMeta struct {
+	MinKey     []byte
+	MaxKey     []byte
+	SstFileNum uint64
+	MinLsn     constants.LsnType
+	MaxLsn     constants.LsnType
+}
+
 type SSTableRead struct {
 	SstFile       *os.File
 	SstFileNum    uint64

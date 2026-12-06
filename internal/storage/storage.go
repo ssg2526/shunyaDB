@@ -25,6 +25,7 @@ type Storage struct {
 	wal             *wal.WAL
 	manifest        *Manifest
 	cacheManager    *sstable.CacheManager
+	picker          CompactionPicker
 	ctx             context.Context
 	cancel          context.CancelFunc
 }
@@ -47,6 +48,23 @@ func InitStorage() (*Storage, error) {
 		memtableObj = memtable.NewMemtable(memtable.SKIPLIST)
 	}
 
+	var picker CompactionPicker
+
+	switch config.ShunyaConfigs.CompactionStrategy {
+	case "level":
+		p, err := newPicker(constants.Level)
+		if err != nil {
+			return nil, err
+		}
+		picker = p
+	default:
+		p, err := newPicker(constants.Level)
+		if err != nil {
+			return nil, err
+		}
+		picker = p
+	}
+
 	manifest, err := InitManifest()
 	if err != nil {
 		return nil, err
@@ -60,6 +78,7 @@ func InitStorage() (*Storage, error) {
 		wal:             wal.InitWal(),
 		manifest:        manifest,
 		cacheManager:    sstable.InitCacheManager(),
+		picker:          picker,
 		ctx:             ctx,
 		cancel:          cancel,
 	}
@@ -129,11 +148,11 @@ func (storage *Storage) Get(key []byte, lsn constants.LsnType) []byte {
 			if lvl == 0 {
 				sstMeta = level[len(level)-1-i]
 			}
-			if bytes.Compare(key, sstMeta.minKey) < 0 || bytes.Compare(key, sstMeta.maxKey) > 0 || sstMeta.minLsn > lsn {
+			if bytes.Compare(key, sstMeta.MinKey) < 0 || bytes.Compare(key, sstMeta.MaxKey) > 0 || sstMeta.MinLsn > lsn {
 				continue
 			}
 
-			sstIterator := sstable.NewIterator(storage.ctx, sstMeta.sstFileNum, storage.cacheManager, constants.Point)
+			sstIterator := sstable.NewIterator(storage.ctx, sstMeta.SstFileNum, storage.cacheManager, constants.Point)
 			defer sstIterator.Close()
 
 			sstIterator.SeekGE(key, lsn)
@@ -232,19 +251,19 @@ func (storage *Storage) checkMemTableForFreeze() {
 	}
 }
 
-func (storage *Storage) buildIteratorForKey(level []SSTableMeta, startKey []byte, endKey []byte, lsn constants.LsnType, iterArr []iterator.Iterator) []iterator.Iterator {
+func (storage *Storage) buildIteratorForKey(level []sstable.SSTableMeta, startKey []byte, endKey []byte, lsn constants.LsnType, iterArr []iterator.Iterator) []iterator.Iterator {
 	for _, sstMeta := range level {
-		if bytes.Compare(startKey, sstMeta.maxKey) > 0 {
+		if bytes.Compare(startKey, sstMeta.MaxKey) > 0 {
 			continue
 		}
-		if endKey != nil && bytes.Compare(endKey, sstMeta.minKey) < 0 {
+		if endKey != nil && bytes.Compare(endKey, sstMeta.MinKey) < 0 {
 			continue
 		}
-		if lsn < sstMeta.minLsn {
+		if lsn < sstMeta.MinLsn {
 			continue
 		}
 
-		iterArr = append(iterArr, sstable.NewIterator(storage.ctx, sstMeta.sstFileNum, storage.cacheManager, constants.Range))
+		iterArr = append(iterArr, sstable.NewIterator(storage.ctx, sstMeta.SstFileNum, storage.cacheManager, constants.Range))
 	}
 	return iterArr
 }

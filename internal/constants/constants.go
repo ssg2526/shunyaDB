@@ -22,4 +22,10 @@ const (
 	Range
 )
 
+type CompactionStrategy uint8
+
+const (
+	Level CompactionStrategy = iota
+)
+
 type LsnType uint64

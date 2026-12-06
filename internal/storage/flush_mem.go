@@ -73,6 +73,13 @@ func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
 		fmt.Println("append to manifest err", err)
 	}
 
+	storage.manifest.appendMu.Lock()
+	plan := storage.picker.Pick(storage.manifest.currentVersion.Levels)
+	if plan != nil {
+		// push to compaction loop/queue
+	}
+	storage.manifest.appendMu.Unlock()
+
 	sstable.Close()
 
 	storage.mu.Lock()

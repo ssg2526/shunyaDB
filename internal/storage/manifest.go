@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	constants "github.com/ssg2526/shunya/internal/constants"
+	"github.com/ssg2526/shunya/internal/sstable"
 
 	"github.com/ssg2526/shunya/config"
 )
@@ -57,16 +58,8 @@ type ManifestOp struct {
 	maxLsn     constants.LsnType
 }
 
-type SSTableMeta struct {
-	minKey     []byte
-	maxKey     []byte
-	sstFileNum uint64
-	minLsn     constants.LsnType
-	maxLsn     constants.LsnType
-}
-
 type Version struct {
-	Levels           [][]SSTableMeta
+	Levels           [][]sstable.SSTableMeta
 	Next             *Version
 	Prev             *Version
 	staleSstFileList []uint64
@@ -219,7 +212,7 @@ func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
 	manifest.manifestFile.Sync()
 
 	oldLevels := manifest.currentVersion.Levels
-	newLevels := make([][]SSTableMeta, len(oldLevels))
+	newLevels := make([][]sstable.SSTableMeta, len(oldLevels))
 	copy(newLevels, oldLevels)
 
 	touched := make(map[int]bool)
@@ -228,25 +221,25 @@ func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
 	for _, manifestOp := range manifestEntry.manifestOps {
 		level := int(manifestOp.level)
 		if !touched[level] {
-			newLevels[level] = append([]SSTableMeta(nil), oldLevels[level]...)
+			newLevels[level] = append([]sstable.SSTableMeta(nil), oldLevels[level]...)
 			touched[level] = true
 		}
 
 		if manifestOp.entryType == constants.DelEntry {
 			staleFiles = append(staleFiles, manifestOp.sstFileNum)
 			for i, sstMeta := range newLevels[level] {
-				if sstMeta.sstFileNum == manifestOp.sstFileNum {
+				if sstMeta.SstFileNum == manifestOp.sstFileNum {
 					newLevels[level] = append(newLevels[level][:i], newLevels[level][i+1:]...)
 					break
 				}
 			}
 		} else {
-			newLevels[level] = append(newLevels[level], SSTableMeta{
-				minKey:     manifestOp.minKey,
-				maxKey:     manifestOp.maxKey,
-				sstFileNum: manifestOp.sstFileNum,
-				minLsn:     manifestOp.minLsn,
-				maxLsn:     manifestOp.maxLsn,
+			newLevels[level] = append(newLevels[level], sstable.SSTableMeta{
+				MinKey:     manifestOp.minKey,
+				MaxKey:     manifestOp.maxKey,
+				SstFileNum: manifestOp.sstFileNum,
+				MinLsn:     manifestOp.minLsn,
+				MaxLsn:     manifestOp.maxLsn,
 			})
 		}
 	}
@@ -271,7 +264,7 @@ func (manifest *Manifest) GetMaxLsn() constants.LsnType {
 	if lastInd < 0 {
 		return 0
 	}
-	return levels[0][lastInd].maxLsn
+	return levels[0][lastInd].MaxLsn
 }
 
 func (manifest *Manifest) ReplayManifestFile() (*Version, error) {
@@ -304,20 +297,20 @@ func (manifest *Manifest) ReplayManifestFile() (*Version, error) {
 		}
 	}
 
-	levels := make([][]SSTableMeta, config.ShunyaConfigs.MaxSSTLevel)
+	levels := make([][]sstable.SSTableMeta, config.ShunyaConfigs.MaxSSTLevel)
 	for _, manifestOp := range live {
-		levels[manifestOp.level] = append(levels[manifestOp.level], SSTableMeta{
-			minKey:     manifestOp.minKey,
-			maxKey:     manifestOp.maxKey,
-			sstFileNum: manifestOp.sstFileNum,
-			minLsn:     manifestOp.minLsn,
-			maxLsn:     manifestOp.maxLsn,
+		levels[manifestOp.level] = append(levels[manifestOp.level], sstable.SSTableMeta{
+			MinKey:     manifestOp.minKey,
+			MaxKey:     manifestOp.maxKey,
+			SstFileNum: manifestOp.sstFileNum,
+			MinLsn:     manifestOp.minLsn,
+			MaxLsn:     manifestOp.maxLsn,
 		})
 	}
 
 	for _, level := range levels {
 		sort.Slice(level, func(i, j int) bool {
-			return level[i].sstFileNum < level[j].sstFileNum
+			return level[i].SstFileNum < level[j].SstFileNum
 		})
 	}
 	manifest.maxSStFileNum = maxSStFileNum

@@ -26,6 +26,9 @@ type ShunyaDBConfig struct {
 	BlockCacheSizeByte        int    `mapstructure:"block_cache_size_byte"`
 	SSTIndexCacheSizeByte     int    `mapstructure:"sst_index_cache_size"`
 	SSTableFlushThresholdByte int    `mapstructure:"sst_flush_threshold_bytes"`
+	L0FileThreshold           int    `mapstructure:"l0_file_threshold"`
+	LnSizeThresholdMultiplier int    `mapstructure:"ln_size_threshold_multiplier"`
+	CompactionStrategy        string `mapstructure:"compaction_strategy"`
 }
 
 func InitConfig() {
