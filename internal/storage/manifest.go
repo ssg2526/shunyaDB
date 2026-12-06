@@ -36,6 +36,7 @@ const (
 var manifestCrc64Table = crc64.MakeTable(crc64.ISO)
 
 type Manifest struct {
+	appendMu       sync.Mutex
 	versionMu      sync.Mutex
 	manifestFile   *os.File
 	bufWriter      *bufio.Writer
@@ -208,8 +209,9 @@ func (manifest *Manifest) UnMarshalManifestEntry(marshalEntryBytes []byte) (mani
 }
 
 func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
-	//TODO: handle concurrency
 	manifestEntryBytes := manifest.MarshalManifestEntry(manifestEntry)
+	manifest.appendMu.Lock()
+	defer manifest.appendMu.Unlock()
 	if _, err := manifest.bufWriter.Write(manifestEntryBytes); err != nil {
 		return err
 	}
