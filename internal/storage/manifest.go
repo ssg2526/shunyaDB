@@ -52,6 +52,7 @@ type ManifestOp struct {
 	minKey     []byte
 	maxKey     []byte
 	sstFileNum uint64
+	sstSize    uint32
 	entryType  constants.EntryType
 	level      uint32
 	minLsn     constants.LsnType
@@ -238,6 +239,7 @@ func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
 				MinKey:     manifestOp.minKey,
 				MaxKey:     manifestOp.maxKey,
 				SstFileNum: manifestOp.sstFileNum,
+				SstSize:    manifestOp.sstSize,
 				MinLsn:     manifestOp.minLsn,
 				MaxLsn:     manifestOp.maxLsn,
 			})

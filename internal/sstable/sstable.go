@@ -39,12 +39,14 @@ type SSTable struct {
 	MaxKey        []byte
 	MinLsn        constants.LsnType
 	MaxLsn        constants.LsnType
+	SstSize       uint32
 }
 
 type SSTableMeta struct {
 	MinKey     []byte
 	MaxKey     []byte
 	SstFileNum uint64
+	SstSize    uint32
 	MinLsn     constants.LsnType
 	MaxLsn     constants.LsnType
 }
@@ -308,6 +310,8 @@ func (sstable *SSTable) FinishFlush() {
 		version:     VERSION,
 	}
 	marshalledFooterData := MarshalSSTFooter(sstFooter)
+	sstable.SstSize = sstable.CurrOffset + sstable.sstIndex.IndexSize + FOOTER_SIZE_BYTES
+
 	sstable.bufWriter.Write(marshalledFooterData)
 	sstable.bufWriter.Flush()
 	sstable.sstFile.Sync()

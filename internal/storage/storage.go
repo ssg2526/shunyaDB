@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ssg2526/shunya/config"
+	"github.com/ssg2526/shunya/internal/compaction"
 	constants "github.com/ssg2526/shunya/internal/constants"
 	"github.com/ssg2526/shunya/internal/iterator"
 	"github.com/ssg2526/shunya/internal/memtable"
@@ -26,6 +27,8 @@ type Storage struct {
 	manifest        *Manifest
 	cacheManager    *sstable.CacheManager
 	picker          CompactionPicker
+	compactionQPtr  atomic.Pointer[[]*compaction.Plan]
+	compactionQueue chan *compaction.Plan
 	ctx             context.Context
 	cancel          context.CancelFunc
 }

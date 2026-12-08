@@ -62,6 +62,7 @@ func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
 		minKey:     sstable.MinKey,
 		maxKey:     sstable.MaxKey,
 		sstFileNum: newFileNum,
+		sstSize:    sstable.SstSize,
 		entryType:  contsants.PutEntry,
 		level:      uint32(0),
 		minLsn:     sstable.MinLsn,
@@ -75,10 +76,16 @@ func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
 
 	storage.manifest.appendMu.Lock()
 	plan := storage.picker.Pick(storage.manifest.currentVersion.Levels)
-	if plan != nil {
-		// push to compaction loop/queue
+
+	if plan != nil && storage.ValidatePlan(plan) {
+		compactionQ := *storage.compactionQPtr.Load()
+		newCompactionQ := append(slices.Clone(compactionQ), plan)
+		storage.compactionQPtr.Store(&newCompactionQ)
+		storage.manifest.appendMu.Unlock()
+		storage.compactionQueue <- plan
+	} else {
+		storage.manifest.appendMu.Unlock()
 	}
-	storage.manifest.appendMu.Unlock()
 
 	sstable.Close()
 

@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"sync/atomic"
 
 	"github.com/ssg2526/shunya/internal/compaction"
@@ -15,6 +16,14 @@ type CompactionPicker interface {
 	Pick(levels [][]sstable.SSTableMeta) *compaction.Plan
 }
 
+func (storage *Storage) StartCompactionLoop() {
+	go func() {
+		for compactionPlan := range storage.compactionQueue {
+			storage.RunCompaction(compactionPlan)
+		}
+	}()
+}
+
 func newPicker(strategy constants.CompactionStrategy) (CompactionPicker, error) {
 	switch strategy {
 	case constants.Level:
@@ -22,6 +31,19 @@ func newPicker(strategy constants.CompactionStrategy) (CompactionPicker, error) 
 	default:
 		return nil, errors.New("unknown compaction strategy")
 	}
+}
+
+func (storage *Storage) ValidatePlan(plan *compaction.Plan) bool {
+	compactionQ := storage.compactionQPtr.Load()
+
+	for _, planQ := range *compactionQ {
+		for _, fileNum := range plan.FileNums {
+			if slices.Contains(planQ.FileNums, fileNum) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (storage *Storage) RunCompaction(plan *compaction.Plan) {
@@ -75,11 +97,25 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 
 	storage.manifest.AppendToManifest(manifestEntry)
 
+	storage.manifest.appendMu.Lock()
+	NewPlan := storage.picker.Pick(storage.manifest.currentVersion.Levels)
+
+	if NewPlan != nil && storage.ValidatePlan(NewPlan) {
+		compactionQ := *storage.compactionQPtr.Load()
+		newCompactionQ := append(slices.Clone(compactionQ), NewPlan)
+		storage.compactionQPtr.Store(&newCompactionQ)
+		storage.manifest.appendMu.Unlock()
+		storage.compactionQueue <- NewPlan
+	} else {
+		storage.manifest.appendMu.Unlock()
+	}
+
 }
 
 func appendPutOpToManifestEntry(sst *sstable.SSTable, targetLvl int, manifestEntry *ManifestEntry) {
 	manifestOp := ManifestOp{
 		sstFileNum: sst.SstFileNum,
+		sstSize:    sst.SstSize,
 		entryType:  constants.PutEntry,
 		level:      uint32(targetLvl),
 		minKey:     sst.MinKey,
