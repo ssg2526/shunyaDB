@@ -34,11 +34,16 @@ func newPicker(strategy constants.CompactionStrategy) (CompactionPicker, error) 
 }
 
 func (storage *Storage) ValidatePlan(plan *compaction.Plan) bool {
+	if plan == nil || len(plan.InputFileNums) == 0 {
+		return false
+	}
+
+	mergedFiles := append(plan.InputFileNums, plan.OutputFileNums...)
 	compactionQ := storage.compactionQPtr.Load()
 
 	for _, planQ := range *compactionQ {
-		for _, fileNum := range plan.FileNums {
-			if slices.Contains(planQ.FileNums, fileNum) {
+		for _, fileNum := range mergedFiles {
+			if slices.Contains(planQ.InputFileNums, fileNum) || slices.Contains(planQ.OutputFileNums, fileNum) {
 				return false
 			}
 		}
@@ -48,7 +53,8 @@ func (storage *Storage) ValidatePlan(plan *compaction.Plan) bool {
 
 func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 	sstIterators := make([]iterator.Iterator, 0)
-	for _, fileNum := range plan.FileNums {
+	mergedFiles := append(plan.InputFileNums, plan.OutputFileNums...)
+	for _, fileNum := range mergedFiles {
 		it := sstable.NewIterator(storage.ctx, fileNum, storage.cacheManager, constants.Range)
 		sstIterators = append(sstIterators, it)
 	}
@@ -63,14 +69,15 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 	var sst *sstable.SSTable
 
 	for mIt.Valid() {
+		if (prev.Key != nil && bytes.Equal(mIt.Key().Key, prev.Key)) ||
+			(mIt.Key().EntryType == constants.DelEntry && plan.DropTombstones) {
+			prev = mIt.Key()
+			mIt.Next()
+			continue
+		}
 		if sst == nil {
 			newFileNum := atomic.AddUint64(&storage.manifest.maxSStFileNum, 1)
 			sst = sstable.OpenSSTable(newFileNum)
-		}
-		if (prev.Key != nil && bytes.Equal(mIt.Key().Key, prev.Key)) ||
-			(mIt.Key().EntryType == constants.DelEntry && plan.DropTombstones) {
-			mIt.Next()
-			continue
 		}
 		prev = mIt.Key()
 		sst.FlushStream(mIt)
@@ -85,28 +92,35 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 		mIt.Next()
 	}
 
+	mIt.Close()
+
 	if sst != nil {
 		sst.FinishFlush()
 		appendPutOpToManifestEntry(sst, plan.OutputLevel, manifestEntry)
 		sst.Close()
 	}
 
-	for _, sstFileNum := range plan.FileNums {
+	for _, sstFileNum := range plan.InputFileNums {
+		appendDelOpToManifestEntry(sstFileNum, plan.InputLevel, manifestEntry)
+	}
+	for _, sstFileNum := range plan.OutputFileNums {
 		appendDelOpToManifestEntry(sstFileNum, plan.OutputLevel, manifestEntry)
 	}
 
 	storage.manifest.AppendToManifest(manifestEntry)
 
 	storage.manifest.appendMu.Lock()
+	compactionQ := *storage.compactionQPtr.Load()
+	compactionQPostRm := slices.DeleteFunc(slices.Clone(compactionQ), func(p *compaction.Plan) bool { return p == plan })
 	NewPlan := storage.picker.Pick(storage.manifest.currentVersion.Levels)
 
 	if NewPlan != nil && storage.ValidatePlan(NewPlan) {
-		compactionQ := *storage.compactionQPtr.Load()
-		newCompactionQ := append(slices.Clone(compactionQ), NewPlan)
+		newCompactionQ := append(slices.Clone(compactionQPostRm), NewPlan)
 		storage.compactionQPtr.Store(&newCompactionQ)
 		storage.manifest.appendMu.Unlock()
 		storage.compactionQueue <- NewPlan
 	} else {
+		storage.compactionQPtr.Store(&compactionQPostRm)
 		storage.manifest.appendMu.Unlock()
 	}
 

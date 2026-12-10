@@ -25,6 +25,7 @@ func testConfig(t *testing.T) {
 		MemTableType:             "skiplist",
 		SSTWriteBufferSize:       1 << 16,
 		FlushQueueSize:           10,
+		CompactionQueueSize:      10,
 		IdleFlushIntervalMillis:  60_000,
 		ManifestWriteBufferSize:  4096,
 		MaxSSTLevel:              10,

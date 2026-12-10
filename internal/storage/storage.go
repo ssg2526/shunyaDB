@@ -81,6 +81,7 @@ func InitStorage() (*Storage, error) {
 		wal:             wal.InitWal(),
 		manifest:        manifest,
 		cacheManager:    sstable.InitCacheManager(),
+		compactionQueue: make(chan *compaction.Plan, config.ShunyaConfigs.CompactionQueueSize),
 		picker:          picker,
 		ctx:             ctx,
 		cancel:          cancel,
@@ -88,7 +89,11 @@ func InitStorage() (*Storage, error) {
 	initialMtQ := []memtable.Memtable{memtableObj}
 	storage.mtQPtr.Store(&initialMtQ)
 
+	emptyCompactionQptr := []*compaction.Plan{}
+	storage.compactionQPtr.Store(&emptyCompactionQptr)
+
 	storage.StartFlushLoop()
+	storage.StartCompactionLoop()
 	go storage.StartIdleFlushWorker(time.Duration(config.ShunyaConfigs.IdleFlushIntervalMillis) * time.Millisecond)
 
 	if err := storage.RestoreData(); err != nil {

@@ -10,7 +10,8 @@ import (
 type Plan struct {
 	InputLevel     int
 	OutputLevel    int
-	FileNums       []uint64
+	InputFileNums  []uint64
+	OutputFileNums []uint64
 	DropTombstones bool
 	TargetFileSize uint64
 }
@@ -34,13 +35,14 @@ func (lvlPicker *LevelPicker) Pick(levels [][]sstable.SSTableMeta) *Plan {
 		if lvlIndex == 0 {
 			if len(level) >= lvlPicker.L0FileThreshold {
 
-				overlappingFiles := lvlPicker.findOverlappingFilesForInputAndTargetLevels(levels, lvlIndex, lvlIndex+1)
+				inputOverLapFiles, outputOverlapFiles := lvlPicker.findOverlappingFilesForInputAndTargetLevels(levels, lvlIndex, lvlIndex+1)
 				return &Plan{
 					InputLevel:     lvlIndex,
 					OutputLevel:    lvlIndex + 1,
 					DropTombstones: levelsBelowEmpty(levels, lvlIndex+1),
 					TargetFileSize: uint64(config.ShunyaConfigs.SSTableFlushThresholdByte),
-					FileNums:       overlappingFiles,
+					InputFileNums:  inputOverLapFiles,
+					OutputFileNums: outputOverlapFiles,
 				}
 			}
 		} else {
@@ -56,13 +58,14 @@ func (lvlPicker *LevelPicker) Pick(levels [][]sstable.SSTableMeta) *Plan {
 			if lvlSize >= lvlThreshold {
 				outputLevel := lvlIndex + 1
 				dropTombstone := levelsBelowEmpty(levels, outputLevel)
-				overlappingFiles := lvlPicker.findOverlappingFilesForInputAndTargetLevels(levels, lvlIndex, lvlIndex+1)
+				inputOverLapFiles, outputOverlapFiles := lvlPicker.findOverlappingFilesForInputAndTargetLevels(levels, lvlIndex, lvlIndex+1)
 				return &Plan{
 					InputLevel:     lvlIndex,
 					OutputLevel:    outputLevel,
 					DropTombstones: dropTombstone,
 					TargetFileSize: uint64(config.ShunyaConfigs.SSTableFlushThresholdByte),
-					FileNums:       overlappingFiles,
+					InputFileNums:  inputOverLapFiles,
+					OutputFileNums: outputOverlapFiles,
 				}
 			}
 		}
@@ -87,11 +90,13 @@ func (lvlPicker *LevelPicker) levelThreshold(level int) int {
 	return lvlThreshold
 }
 
-func (lvlPicker *LevelPicker) findOverlappingFilesForInputAndTargetLevels(levels [][]sstable.SSTableMeta, inputLevel int, outputLevel int) []uint64 {
-	result := make([]uint64, 0)
+func (lvlPicker *LevelPicker) findOverlappingFilesForInputAndTargetLevels(levels [][]sstable.SSTableMeta, inputLevel int, outputLevel int) ([]uint64, []uint64) {
+	inputResult := make([]uint64, 0)
+	outputResult := make([]uint64, 0)
+
 	inputlvl := levels[inputLevel]
 	outputLvl := levels[outputLevel]
-	result = append(result, inputlvl[0].SstFileNum)
+	inputResult = append(inputResult, inputlvl[0].SstFileNum)
 
 	if inputLevel == 0 {
 		sstMeta := inputlvl[0]
@@ -121,23 +126,23 @@ func (lvlPicker *LevelPicker) findOverlappingFilesForInputAndTargetLevels(levels
 
 		for i, fnd := range found {
 			if fnd && i != 0 {
-				result = append(result, inputlvl[i].SstFileNum)
+				inputResult = append(inputResult, inputlvl[i].SstFileNum)
 			}
 		}
 
 		for _, sstMetaOutput := range outputLvl {
 			if bytes.Compare(sstMetaOutput.MinKey, maxKey) <= 0 && bytes.Compare(sstMetaOutput.MaxKey, minKey) >= 0 {
-				result = append(result, sstMetaOutput.SstFileNum)
+				outputResult = append(outputResult, sstMetaOutput.SstFileNum)
 			}
 		}
 	} else {
 		inputSstMeta := inputlvl[0]
 		for _, sstMetaOutput := range outputLvl {
 			if bytes.Compare(sstMetaOutput.MinKey, inputSstMeta.MaxKey) <= 0 && bytes.Compare(sstMetaOutput.MaxKey, inputSstMeta.MinKey) >= 0 {
-				result = append(result, sstMetaOutput.SstFileNum)
+				outputResult = append(outputResult, sstMetaOutput.SstFileNum)
 			}
 		}
 	}
 
-	return result
+	return inputResult, outputResult
 }

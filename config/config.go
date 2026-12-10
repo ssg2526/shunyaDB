@@ -29,6 +29,7 @@ type ShunyaDBConfig struct {
 	L0FileThreshold           int    `mapstructure:"l0_file_threshold"`
 	LnSizeThresholdMultiplier int    `mapstructure:"ln_size_threshold_multiplier"`
 	CompactionStrategy        string `mapstructure:"compaction_strategy"`
+	CompactionQueueSize       int    `mapstructure:"compaction_queue_size"`
 }
 
 func InitConfig() {

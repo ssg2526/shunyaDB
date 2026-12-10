@@ -22,3 +22,4 @@ open_sst_cache_size: 5000
 block_cache_size_byte: 1073741824
 sst_index_cache_size_byte: 10000
 sst_flush_threshold_bytes: 65536
+compaction_queue_size: 5

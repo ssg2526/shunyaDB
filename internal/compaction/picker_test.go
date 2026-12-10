@@ -65,26 +65,30 @@ func checkPlan(t *testing.T, levels [][]sstable.SSTableMeta, plan *Plan) {
 
 	seen := map[uint64]bool{}
 	var inputs []sstable.SSTableMeta
-	for _, fn := range plan.FileNums {
-		if seen[fn] {
-			t.Fatalf("file %d appears more than once in plan %v", fn, plan.FileNums)
-		}
-		seen[fn] = true
-		lvl, ok := levelOf[fn]
-		if !ok {
-			t.Fatalf("file %d in plan does not exist in any level", fn)
-		}
-		if lvl != plan.InputLevel && lvl != plan.OutputLevel {
-			t.Fatalf("file %d is in level %d, plan is L%d->L%d", fn, lvl, plan.InputLevel, plan.OutputLevel)
+	checkFiles := func(fileNums []uint64, wantLevel int, kind string) {
+		for _, fn := range fileNums {
+			if seen[fn] {
+				t.Fatalf("file %d appears more than once in plan (inputs %v, outputs %v)", fn, plan.InputFileNums, plan.OutputFileNums)
+			}
+			seen[fn] = true
+			lvl, ok := levelOf[fn]
+			if !ok {
+				t.Fatalf("%s file %d in plan does not exist in any level", kind, fn)
+			}
+			if lvl != wantLevel {
+				t.Fatalf("%s file %d is in level %d, want level %d", kind, fn, lvl, wantLevel)
+			}
 		}
 	}
+	checkFiles(plan.InputFileNums, plan.InputLevel, "input")
+	checkFiles(plan.OutputFileNums, plan.OutputLevel, "output")
 	for _, m := range levels[plan.InputLevel] {
 		if seen[m.SstFileNum] {
 			inputs = append(inputs, m)
 		}
 	}
 	if len(inputs) == 0 {
-		t.Fatalf("plan %v has no file from input level %d", plan.FileNums, plan.InputLevel)
+		t.Fatalf("plan has no file from input level %d", plan.InputLevel)
 	}
 
 	// L0 files overlap each other; a newer file may only move down if every older file overlapping it moves too
