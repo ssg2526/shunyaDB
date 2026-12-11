@@ -11,7 +11,7 @@ sst_dir: "./data/sstables/"
 sst_write_buffer_size: 65536
 mem_table_type: "skiplist"
 max_flush_queue_size: 10
-idle_flush_interval_millis: 1800000
+idle_flush_interval_ms: 1800000
 manifest_dir: "./data/manifest/"
 manifest_write_buffer_size: 4096
 max_sst_levels: 10
@@ -23,3 +23,4 @@ block_cache_size_byte: 1073741824
 sst_index_cache_size_byte: 10000
 sst_flush_threshold_bytes: 65536
 compaction_queue_size: 5
+compaction_clean_interval_ms: 60000

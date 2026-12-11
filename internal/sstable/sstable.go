@@ -297,16 +297,14 @@ func (sstable *SSTable) FinishFlush() {
 
 		sstable.sstIndex.IndexEntries = append(sstable.sstIndex.IndexEntries, indexEntry)
 	}
-	sstIndex := &SSTIndex{
-		IndexEntries: sstable.sstIndex.IndexEntries,
-	}
-	sstable.MinKey = sstIndex.IndexEntries[0].Key
-	marshalledIndexData := MarshalSSTIndex(sstIndex)
+
+	sstable.MinKey = sstable.sstIndex.IndexEntries[0].Key
+	marshalledIndexData := MarshalSSTIndex(sstable.sstIndex)
 	sstable.bufWriter.Write(marshalledIndexData)
 
 	sstFooter := &SSTFooter{
 		indexOffset: sstable.CurrOffset,
-		indexSize:   sstIndex.IndexSize,
+		indexSize:   sstable.sstIndex.IndexSize,
 		version:     VERSION,
 	}
 	marshalledFooterData := MarshalSSTFooter(sstFooter)

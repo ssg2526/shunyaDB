@@ -50,15 +50,10 @@ func scanAll(t *testing.T, s *Storage, start, end []byte, limit int, lsn constan
 }
 
 func TestRangeAgainstModel(t *testing.T) {
-	testConfig(t)
+	s := newTestStorage(t)
 	seed := uint64(rand.Int64())
 	t.Logf("seed=%d", seed)
 	r := rand.New(rand.NewPCG(seed, seed))
-
-	s, err := InitStorage()
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	model := map[string][]byte{}
 	const numKeys = 2000

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ssg2526/shunya/config"
 	"github.com/ssg2526/shunya/internal/constants"
@@ -26,12 +27,19 @@ func testConfig(t *testing.T) {
 		SSTWriteBufferSize:       1 << 16,
 		FlushQueueSize:           10,
 		CompactionQueueSize:      10,
-		IdleFlushIntervalMillis:  60_000,
+		IdleFlushIntervalMs:      60_000,
 		ManifestWriteBufferSize:  4096,
 		MaxSSTLevel:              10,
 		OpenSstLRUSize:           100,
 		BlockCacheSizeByte:       8 << 20,
 		SSTIndexCacheSizeByte:    1 << 20,
+		// deliberately tiny so every test keeps crossing file, block and level boundaries:
+		// ~one data block per SST, L1 limit 8 KB, each level 4x the previous
+		CompactionStrategy:        "level",
+		CompactionCleanIntervalMs: 5,
+		L0FileThreshold:           2,
+		LnSizeThresholdMultiplier: 4,
+		SSTableFlushThresholdByte: 4 << 10,
 	}
 
 	for _, d := range []string{config.ShunyaConfigs.WALDir, config.ShunyaConfigs.DataDir, config.ShunyaConfigs.ManifestDir} {
@@ -54,17 +62,45 @@ func del(s *Storage, k []byte) constants.LsnType {
 	return lsn
 }
 
-func TestRandomOpsAgainstModel(t *testing.T) {
+// newTestStorage starts a storage on a fresh temp directory with the real picker.
+func newTestStorage(t *testing.T) *Storage {
+	t.Helper()
 	testConfig(t)
-
-	seed := uint64(rand.Int64())
-	t.Logf("seed=%d", seed)
-	r := rand.New(rand.NewPCG(seed, seed))
-
 	s, err := InitStorage()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// cleanups run in reverse order, so this runs before t.TempDir removes the files
+	// TODO: replace with t.Cleanup(s.Close) once Storage.Close exists
+	t.Cleanup(func() {
+		waitIdle(t, s)
+		// the cleaner deletes by file number under the global DataDir; stop it before
+		// the next test points DataDir somewhere else with the same file numbers
+		s.compactionCleanTicker.Stop()
+		s.cancel()
+	})
+	return s
+}
+
+// waitIdle blocks until every flushed memtable is written and no compaction is running.
+func waitIdle(t *testing.T, s *Storage) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for len(*s.mtQPtr.Load()) > 1 || len(*s.compactionQPtr.Load()) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("background work did not settle: flushed memtables waiting = %d, running compactions = %d",
+				len(*s.mtQPtr.Load())-1, len(*s.compactionQPtr.Load()))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRandomOpsAgainstModel(t *testing.T) {
+	s := newTestStorage(t)
+
+	seed := uint64(rand.Int64())
+	t.Logf("seed=%d", seed)
+	r := rand.New(rand.NewPCG(seed, seed))
 
 	validMap := map[string][]byte{}
 	const numKeys = 2000

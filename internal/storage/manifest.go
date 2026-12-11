@@ -62,7 +62,6 @@ type ManifestOp struct {
 type Version struct {
 	Levels           [][]sstable.SSTableMeta
 	Next             *Version
-	Prev             *Version
 	staleSstFileList []uint64
 	refCounter       atomic.Int32
 }
@@ -247,12 +246,11 @@ func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
 	}
 
 	newVersion := &Version{
-		Levels:           newLevels,
-		staleSstFileList: staleFiles,
-		Prev:             manifest.currentVersion,
+		Levels: newLevels,
 	}
 
 	manifest.versionMu.Lock()
+	manifest.currentVersion.staleSstFileList = staleFiles
 	manifest.currentVersion.Next = newVersion
 	manifest.currentVersion = newVersion
 	manifest.versionMu.Unlock()

@@ -18,19 +18,20 @@ import (
 )
 
 type Storage struct {
-	mu              sync.Mutex
-	mtQPtr          atomic.Pointer[[]memtable.Memtable]
-	activeMem       memtable.Memtable
-	flushQueue      chan memtable.Memtable
-	idleFlushTicker *time.Ticker
-	wal             *wal.WAL
-	manifest        *Manifest
-	cacheManager    *sstable.CacheManager
-	picker          CompactionPicker
-	compactionQPtr  atomic.Pointer[[]*compaction.Plan]
-	compactionQueue chan *compaction.Plan
-	ctx             context.Context
-	cancel          context.CancelFunc
+	mu                    sync.Mutex
+	mtQPtr                atomic.Pointer[[]memtable.Memtable]
+	activeMem             memtable.Memtable
+	flushQueue            chan memtable.Memtable
+	idleFlushTicker       *time.Ticker
+	wal                   *wal.WAL
+	manifest              *Manifest
+	cacheManager          *sstable.CacheManager
+	picker                CompactionPicker
+	compactionQPtr        atomic.Pointer[[]*compaction.Plan]
+	compactionQueue       chan *compaction.Plan
+	compactionCleanTicker *time.Ticker
+	ctx                   context.Context
+	cancel                context.CancelFunc
 }
 
 const (
@@ -75,16 +76,17 @@ func InitStorage() (*Storage, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	storage := &Storage{
-		activeMem:       memtableObj,
-		flushQueue:      make(chan memtable.Memtable, config.ShunyaConfigs.FlushQueueSize),
-		idleFlushTicker: time.NewTicker(time.Duration(config.ShunyaConfigs.IdleFlushIntervalMillis) * time.Millisecond),
-		wal:             wal.InitWal(),
-		manifest:        manifest,
-		cacheManager:    sstable.InitCacheManager(),
-		compactionQueue: make(chan *compaction.Plan, config.ShunyaConfigs.CompactionQueueSize),
-		picker:          picker,
-		ctx:             ctx,
-		cancel:          cancel,
+		activeMem:             memtableObj,
+		flushQueue:            make(chan memtable.Memtable, config.ShunyaConfigs.FlushQueueSize),
+		idleFlushTicker:       time.NewTicker(time.Duration(config.ShunyaConfigs.IdleFlushIntervalMs) * time.Millisecond),
+		wal:                   wal.InitWal(),
+		manifest:              manifest,
+		cacheManager:          sstable.InitCacheManager(),
+		compactionQueue:       make(chan *compaction.Plan, config.ShunyaConfigs.CompactionQueueSize),
+		compactionCleanTicker: time.NewTicker(time.Duration(config.ShunyaConfigs.CompactionCleanIntervalMs) * time.Millisecond),
+		picker:                picker,
+		ctx:                   ctx,
+		cancel:                cancel,
 	}
 	initialMtQ := []memtable.Memtable{memtableObj}
 	storage.mtQPtr.Store(&initialMtQ)
@@ -94,7 +96,8 @@ func InitStorage() (*Storage, error) {
 
 	storage.StartFlushLoop()
 	storage.StartCompactionLoop()
-	go storage.StartIdleFlushWorker(time.Duration(config.ShunyaConfigs.IdleFlushIntervalMillis) * time.Millisecond)
+	go storage.StartIdleFlushWorker(time.Duration(config.ShunyaConfigs.IdleFlushIntervalMs) * time.Millisecond)
+	go storage.StartCompactionCleanerWorker()
 
 	if err := storage.RestoreData(); err != nil {
 		return nil, err

@@ -3,9 +3,13 @@ package storage
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
+	"path"
 	"slices"
 	"sync/atomic"
 
+	"github.com/ssg2526/shunya/config"
 	"github.com/ssg2526/shunya/internal/compaction"
 	constants "github.com/ssg2526/shunya/internal/constants"
 	"github.com/ssg2526/shunya/internal/iterator"
@@ -14,6 +18,39 @@ import (
 
 type CompactionPicker interface {
 	Pick(levels [][]sstable.SSTableMeta) *compaction.Plan
+}
+
+func (storage *Storage) StartCompactionCleanerWorker() {
+	for {
+		select {
+		case <-storage.compactionCleanTicker.C:
+			storage.manifest.appendMu.Lock()
+			manPtr := storage.manifest.versionHead.Next
+			tmpHead := storage.manifest.versionHead
+			currVersion := storage.manifest.currentVersion
+			storage.manifest.appendMu.Unlock()
+			for manPtr != currVersion {
+				if manPtr.refCounter.Load() == 0 {
+					for _, staleSstNum := range manPtr.staleSstFileList {
+						err := os.Remove(path.Join(config.ShunyaConfigs.DataDir, fmt.Sprintf("%016d", staleSstNum)+".sst"))
+						if err != nil {
+							fmt.Printf("couldn't delete sstable %d", staleSstNum)
+							tmpHead = manPtr
+						}
+					}
+				} else {
+					tmpHead = manPtr
+				}
+				manPtr = manPtr.Next
+			}
+			if tmpHead != storage.manifest.versionHead {
+				storage.manifest.versionHead.Next = tmpHead
+			}
+
+		case <-storage.ctx.Done():
+			return
+		}
+	}
 }
 
 func (storage *Storage) StartCompactionLoop() {

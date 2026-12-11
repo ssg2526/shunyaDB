@@ -32,6 +32,9 @@ func NewLevelPicker() *LevelPicker {
 
 func (lvlPicker *LevelPicker) Pick(levels [][]sstable.SSTableMeta) *Plan {
 	for lvlIndex, level := range levels {
+		if len(level) == 0 {
+			continue
+		}
 		if lvlIndex == 0 {
 			if len(level) >= lvlPicker.L0FileThreshold {
 

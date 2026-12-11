@@ -32,13 +32,10 @@ type nopPicker struct{}
 
 func (nopPicker) Pick([][]sstable.SSTableMeta) *compaction.Plan { return nil }
 
-func newTestStorage(t *testing.T) *Storage {
+// newManualStorage is a storage whose compactions only run when a test calls RunCompaction itself.
+func newManualStorage(t *testing.T) *Storage {
 	t.Helper()
-	testConfig(t)
-	s, err := InitStorage()
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newTestStorage(t)
 	s.picker = nopPicker{}
 	return s
 }
@@ -111,7 +108,7 @@ func expectGet(t *testing.T, s *Storage, lsn constants.LsnType, key string, want
 }
 
 func TestValidatePlanOnFreshStorage(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("ValidatePlan panicked with no compaction running: %v", r)
@@ -123,9 +120,14 @@ func TestValidatePlanOnFreshStorage(t *testing.T) {
 }
 
 func TestValidatePlanRejectsOverlap(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	running := []*compaction.Plan{{InputFileNums: []uint64{1, 2}, OutputFileNums: []uint64{3}}}
 	s.compactionQPtr.Store(&running)
+	// the fake plan never finishes; clear it so the idle wait at cleanup doesn't wait on it
+	defer func() {
+		none := []*compaction.Plan{}
+		s.compactionQPtr.Store(&none)
+	}()
 
 	if s.ValidatePlan(&compaction.Plan{InputFileNums: []uint64{2, 4}}) {
 		t.Fatal("plan sharing input file 2 with a running compaction was accepted")
@@ -139,7 +141,7 @@ func TestValidatePlanRejectsOverlap(t *testing.T) {
 }
 
 func TestCompactionRemovesInputsFromEveryLevel(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	var lsn constants.LsnType
 
 	a := flushL0(t, s, &lsn, kv{key: "k1", val: "a"}, kv{key: "k3", val: "a"})
@@ -176,7 +178,7 @@ func TestCompactionRemovesInputsFromEveryLevel(t *testing.T) {
 }
 
 func TestCompactionKeepsOnlyNewestVersion(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	var lsn constants.LsnType
 
 	a := flushL0(t, s, &lsn, kv{key: "k1", val: "old"}, kv{key: "k2", val: "old"}, kv{key: "k3", val: "old"})
@@ -205,7 +207,7 @@ func TestCompactionKeepsOnlyNewestVersion(t *testing.T) {
 }
 
 func TestCompactionDropTombstonesDoesNotResurrect(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	var lsn constants.LsnType
 
 	a := flushL0(t, s, &lsn, kv{key: "gone", val: "old"}, kv{key: "keep", val: "v"})
@@ -226,7 +228,7 @@ func TestCompactionDropTombstonesDoesNotResurrect(t *testing.T) {
 
 func TestCompactionAllEntriesDropped(t *testing.T) {
 	t.Run("whole compaction", func(t *testing.T) {
-		s := newTestStorage(t)
+		s := newManualStorage(t)
 		var lsn constants.LsnType
 		a := flushL0(t, s, &lsn, kv{key: "k1", del: true}, kv{key: "k2", del: true})
 
@@ -241,7 +243,7 @@ func TestCompactionAllEntriesDropped(t *testing.T) {
 	})
 
 	t.Run("everything after a split", func(t *testing.T) {
-		s := newTestStorage(t)
+		s := newManualStorage(t)
 		var lsn constants.LsnType
 		big := string(bytes.Repeat([]byte("x"), sstable.SSTABLE_BLOCK_SIZE_BYTES))
 		a := flushL0(t, s, &lsn, kv{key: "k1", val: big}, kv{key: "k2", del: true}, kv{key: "k3", del: true})
@@ -254,7 +256,7 @@ func TestCompactionAllEntriesDropped(t *testing.T) {
 }
 
 func TestCompactionSplitsIntoOrderedFiles(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	var lsn constants.LsnType
 	model := map[string][]byte{}
 
@@ -291,7 +293,7 @@ func TestCompactionSplitsIntoOrderedFiles(t *testing.T) {
 }
 
 func TestCompactionReleasesInputFiles(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	var lsn constants.LsnType
 
 	a := flushL0(t, s, &lsn, kv{key: "k1", val: "a"})
@@ -311,7 +313,7 @@ func TestCompactionReleasesInputFiles(t *testing.T) {
 }
 
 func TestCompactionAgainstModel(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	seed := uint64(rand.Int64())
 	t.Logf("seed=%d", seed)
 	r := rand.New(rand.NewPCG(seed, seed))
@@ -369,12 +371,12 @@ func TestCompactionAgainstModel(t *testing.T) {
 }
 
 func TestFileSizeMatchesDisk(t *testing.T) {
-	s := newTestStorage(t)
+	s := newManualStorage(t)
 	var lsn constants.LsnType
 
 	var entries []kv
 	for i := range 300 {
-		entries = append(entries, kv{key: fmt.Sprintf("key-%05d", i), val: string(bytes.Repeat([]byte("v"), 50))})
+		entries = append(entries, kv{key: fmt.Sprintf("key-%05d", i), val: string(bytes.Repeat([]byte("v"), 60))})
 	}
 	a := flushL0(t, s, &lsn, entries...)
 	b := flushL0(t, s, &lsn, entries[:100]...)
@@ -405,16 +407,7 @@ func TestFileSizeMatchesDisk(t *testing.T) {
 }
 
 func TestCompactionEndToEnd(t *testing.T) {
-	testConfig(t)
-	config.ShunyaConfigs.CompactionStrategy = "level"
-	config.ShunyaConfigs.L0FileThreshold = 2
-	config.ShunyaConfigs.LnSizeThresholdMultiplier = 4
-	config.ShunyaConfigs.SSTableFlushThresholdByte = 16 << 10
-
-	s, err := InitStorage()
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newTestStorage(t)
 
 	seed := uint64(rand.Int64())
 	t.Logf("seed=%d", seed)
@@ -446,23 +439,17 @@ func TestCompactionEndToEnd(t *testing.T) {
 		t.Fatalf("writes stalled: flushed memtables waiting = %d, running compactions = %d", len(*s.mtQPtr.Load())-1, len(*s.compactionQPtr.Load()))
 	}
 
-	deadline := time.Now().Add(30 * time.Second)
-	for len(*s.mtQPtr.Load()) > 1 || len(*s.compactionQPtr.Load()) > 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("background work did not settle: flushed memtables waiting = %d, running compactions = %d", len(*s.mtQPtr.Load())-1, len(*s.compactionQPtr.Load()))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitIdle(t, s)
 
 	version := s.manifest.AcquireRef()
 	defer s.manifest.ReleaseRef(version)
 	compacted := false
 	for lvl, level := range version.Levels {
-		if lvl > 0 && len(level) > 0 {
-			compacted = true
-		}
 		if lvl == 0 {
 			continue
+		}
+		if len(level) > 0 {
+			compacted = true
 		}
 		sorted := slices.Clone(level)
 		slices.SortFunc(sorted, func(a, b sstable.SSTableMeta) int { return bytes.Compare(a.MinKey, b.MinKey) })

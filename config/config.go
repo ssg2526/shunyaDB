@@ -19,7 +19,7 @@ type ShunyaDBConfig struct {
 	ManifestDir               string `mapstructure:"manifest_dir"`
 	SSTWriteBufferSize        int    `mapstructure:"sst_write_buffer_size"`
 	FlushQueueSize            int    `mapstructure:"max_flush_queue_size"`
-	IdleFlushIntervalMillis   int    `mapstructure:"idle_flush_interval_millis"`
+	IdleFlushIntervalMs       int    `mapstructure:"idle_flush_interval_ms"`
 	ManifestWriteBufferSize   int    `mapstructure:"manifest_write_buffer_size"`
 	MaxSSTLevel               int    `mapstructure:"max_sst_levels"`
 	OpenSstLRUSize            int    `mapstructure:"open_sst_cache_size"`
@@ -30,6 +30,7 @@ type ShunyaDBConfig struct {
 	LnSizeThresholdMultiplier int    `mapstructure:"ln_size_threshold_multiplier"`
 	CompactionStrategy        string `mapstructure:"compaction_strategy"`
 	CompactionQueueSize       int    `mapstructure:"compaction_queue_size"`
+	CompactionCleanIntervalMs int    `mapstructure:"compaction_clean_interval_ms"`
 }
 
 func InitConfig() {
