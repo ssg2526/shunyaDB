@@ -29,23 +29,21 @@ func (storage *Storage) StartCompactionCleanerWorker() {
 			tmpHead := storage.manifest.versionHead
 			currVersion := storage.manifest.currentVersion
 			storage.manifest.appendMu.Unlock()
-			for manPtr != currVersion {
-				if manPtr.refCounter.Load() == 0 {
-					for _, staleSstNum := range manPtr.staleSstFileList {
-						err := os.Remove(path.Join(config.ShunyaConfigs.DataDir, fmt.Sprintf("%016d", staleSstNum)+".sst"))
-						if err != nil {
-							fmt.Printf("couldn't delete sstable %d", staleSstNum)
-							tmpHead = manPtr
-						}
+			for manPtr != currVersion && manPtr.refCounter.Load() == 0 {
+				for _, staleSstNum := range manPtr.staleSstFileList {
+					err := os.Remove(path.Join(config.ShunyaConfigs.DataDir, fmt.Sprintf("%016d", staleSstNum)+".sst"))
+					if err != nil {
+						fmt.Printf("couldn't delete sstable %d", staleSstNum)
+						tmpHead.Next = manPtr
+						tmpHead = manPtr
 					}
-				} else {
-					tmpHead = manPtr
 				}
 				manPtr = manPtr.Next
 			}
 			if tmpHead != storage.manifest.versionHead {
 				storage.manifest.versionHead.Next = tmpHead
 			}
+			storage.manifest.versionHead.Next = manPtr
 
 		case <-storage.ctx.Done():
 			return
@@ -119,7 +117,7 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 		prev = mIt.Key()
 		sst.FlushStream(mIt)
 
-		if sst.CurrOffset >= uint32(plan.TargetFileSize) {
+		if sst.CurrOffset >= uint64(plan.TargetFileSize) {
 			sst.FinishFlush()
 			appendPutOpToManifestEntry(sst, plan.OutputLevel, manifestEntry)
 			sst.Close()

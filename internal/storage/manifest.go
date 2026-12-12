@@ -27,11 +27,12 @@ const (
 	MANIFEST_ENTRY_BYTES_SIZE    = 4
 	MANIFEST_KEY_LEN_SIZE        = 4
 	MANIFEST_FILE_NUM_SIZE       = 8
+	MANIFEST_SST_FILE_SIZE       = 8
 	MANIFEST_ENTRY_TYPE_SIZE     = 1
 	MANIFEST_LEVEL_SIZE          = 4
 	MANIFEST_LSN_SIZE            = 8
 	MANIFEST_CHECKSUM_SIZE       = 8
-	MANIFEST_RECORD_SIZE_WO_KEYS = MANIFEST_FILE_NUM_SIZE + MANIFEST_ENTRY_TYPE_SIZE + MANIFEST_LEVEL_SIZE + 2*MANIFEST_LSN_SIZE + 2*MANIFEST_KEY_LEN_SIZE
+	MANIFEST_RECORD_SIZE_WO_KEYS = MANIFEST_FILE_NUM_SIZE + MANIFEST_SST_FILE_SIZE + MANIFEST_ENTRY_TYPE_SIZE + MANIFEST_LEVEL_SIZE + 2*MANIFEST_LSN_SIZE + 2*MANIFEST_KEY_LEN_SIZE
 )
 
 var manifestCrc64Table = crc64.MakeTable(crc64.ISO)
@@ -52,7 +53,7 @@ type ManifestOp struct {
 	minKey     []byte
 	maxKey     []byte
 	sstFileNum uint64
-	sstSize    uint32
+	sstSize    uint64
 	entryType  constants.EntryType
 	level      uint32
 	minLsn     constants.LsnType
@@ -129,6 +130,9 @@ func (manifest *Manifest) MarshalManifestEntry(manifestEntry *ManifestEntry) []b
 
 		binary.LittleEndian.PutUint64(marshalled[offset:], manifestOp.sstFileNum)
 		offset += MANIFEST_FILE_NUM_SIZE
+
+		binary.LittleEndian.PutUint64(marshalled[offset:], uint64(manifestOp.sstSize))
+		offset += MANIFEST_SST_FILE_SIZE
 
 		marshalled[offset] = byte(manifestOp.entryType)
 		offset += MANIFEST_ENTRY_TYPE_SIZE

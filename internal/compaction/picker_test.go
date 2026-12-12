@@ -27,7 +27,7 @@ func emptyLevels() [][]sstable.SSTableMeta {
 	return make([][]sstable.SSTableMeta, testMaxLevels)
 }
 
-func meta(num uint64, minKey, maxKey string, size uint32) sstable.SSTableMeta {
+func meta(num uint64, minKey, maxKey string, size uint64) sstable.SSTableMeta {
 	return sstable.SSTableMeta{SstFileNum: num, MinKey: []byte(minKey), MaxKey: []byte(maxKey), SstSize: size}
 }
 
@@ -218,7 +218,7 @@ func TestPickLastLevelOverLimit(t *testing.T) {
 	p := testPicker(t)
 	levels := emptyLevels()
 	last := testMaxLevels - 1
-	levels[last] = []sstable.SSTableMeta{meta(1, "a", "z", 1 << 30)}
+	levels[last] = []sstable.SSTableMeta{meta(1, "a", "z", 1<<30)}
 
 	plan := pick(t, p, levels)
 	if plan != nil && plan.OutputLevel > last {
@@ -230,7 +230,7 @@ func TestPickTombstones(t *testing.T) {
 	t.Run("dropped when compacting into the last level", func(t *testing.T) {
 		p := testPicker(t)
 		levels := emptyLevels()
-		levels[testMaxLevels-2] = []sstable.SSTableMeta{meta(1, "a", "z", 1 << 30)}
+		levels[testMaxLevels-2] = []sstable.SSTableMeta{meta(1, "a", "z", 1<<30)}
 
 		plan := pick(t, p, levels)
 		checkPlan(t, levels, plan)

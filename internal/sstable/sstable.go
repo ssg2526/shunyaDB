@@ -34,19 +34,19 @@ type SSTable struct {
 	sstIndex      *SSTIndex
 	currBlock     *SSTBlock
 	currBlockSize int
-	CurrOffset    uint32
+	CurrOffset    uint64
 	MinKey        []byte
 	MaxKey        []byte
 	MinLsn        constants.LsnType
 	MaxLsn        constants.LsnType
-	SstSize       uint32
+	SstSize       uint64
 }
 
 type SSTableMeta struct {
 	MinKey     []byte
 	MaxKey     []byte
 	SstFileNum uint64
-	SstSize    uint32
+	SstSize    uint64
 	MinLsn     constants.LsnType
 	MaxLsn     constants.LsnType
 }
@@ -73,7 +73,7 @@ type SSTBlockEntry struct {
 }
 
 type SSTFooter struct {
-	indexOffset uint32
+	indexOffset uint64
 	indexSize   uint32
 	version     uint16
 	magic       [8]byte
@@ -227,7 +227,7 @@ func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 		}
 
 		sstable.currBlockSize = 0
-		sstable.CurrOffset = uint32(0)
+		sstable.CurrOffset = uint64(0)
 		sstable.MinLsn = constants.LsnType(math.MaxInt64)
 		sstable.MaxLsn = constants.LsnType(0)
 		sstable.MaxKey = []byte(nil)
@@ -258,13 +258,13 @@ func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 
 		indexEntry := SSTIndexEntry{
 			BlockLen:    sstable.currBlock.BlockLen,
-			BlockOffset: sstable.CurrOffset,
+			BlockOffset: uint32(sstable.CurrOffset),
 			Key:         sstable.currBlock.Entries[0].internalKey.Key,
 			Lsn:         sstable.currBlock.Entries[0].internalKey.Lsn,
 		}
 
 		sstable.sstIndex.IndexEntries = append(sstable.sstIndex.IndexEntries, indexEntry)
-		sstable.CurrOffset += sstable.currBlock.BlockLen
+		sstable.CurrOffset += uint64(sstable.currBlock.BlockLen)
 		sstable.currBlockSize = 0
 		sstable.currBlock = &SSTBlock{
 			Entries: make([]SSTBlockEntry, 0),
@@ -283,11 +283,11 @@ func (sstable *SSTable) FinishFlush() {
 
 		indexEntry := SSTIndexEntry{
 			BlockLen:    sstable.currBlock.BlockLen,
-			BlockOffset: sstable.CurrOffset,
+			BlockOffset: uint32(sstable.CurrOffset),
 			Key:         sstable.currBlock.Entries[0].internalKey.Key,
 			Lsn:         sstable.currBlock.Entries[0].internalKey.Lsn,
 		}
-		sstable.CurrOffset += sstable.currBlock.BlockLen
+		sstable.CurrOffset += uint64(sstable.currBlock.BlockLen)
 
 		if sstable.sstIndex == nil {
 			sstable.sstIndex = &SSTIndex{
@@ -308,7 +308,7 @@ func (sstable *SSTable) FinishFlush() {
 		version:     VERSION,
 	}
 	marshalledFooterData := MarshalSSTFooter(sstFooter)
-	sstable.SstSize = sstable.CurrOffset + sstable.sstIndex.IndexSize + FOOTER_SIZE_BYTES
+	sstable.SstSize = sstable.CurrOffset + uint64(sstable.sstIndex.IndexSize) + FOOTER_SIZE_BYTES
 
 	sstable.bufWriter.Write(marshalledFooterData)
 	sstable.bufWriter.Flush()
@@ -421,7 +421,7 @@ func (sstableRead *SSTableRead) readFooter(sstFile *os.File) (SSTFooter, error) 
 	}
 
 	footerByterOffset := 0
-	indexOffset := binary.LittleEndian.Uint32(footerBytes[footerByterOffset:FOOTER_INDEX_OFFSET_SIZE])
+	indexOffset := binary.LittleEndian.Uint64(footerBytes[footerByterOffset:FOOTER_INDEX_OFFSET_SIZE])
 	footerByterOffset += FOOTER_INDEX_OFFSET_SIZE
 	indexLen := binary.LittleEndian.Uint32(footerBytes[footerByterOffset : footerByterOffset+FOOTER_INDEX_LEN_SIZE])
 	footerByterOffset += FOOTER_INDEX_LEN_SIZE
@@ -434,7 +434,7 @@ func (sstableRead *SSTableRead) readFooter(sstFile *os.File) (SSTFooter, error) 
 	}
 
 	return SSTFooter{
-		indexOffset: indexOffset,
+		indexOffset: uint64(indexOffset),
 		indexSize:   indexLen,
 		version:     version,
 		magic:       [8]byte(magic),

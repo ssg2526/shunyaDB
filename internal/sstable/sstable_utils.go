@@ -19,12 +19,12 @@ const (
 	ENTRY_COUNT_SIZE         = 4
 	CHECKSUM_SIZE            = 8
 	BLOCK_TRAILER_SIZE       = ENTRY_COUNT_SIZE + CHECKSUM_SIZE
-	FOOTER_SIZE_BYTES        = 18
+	FOOTER_SIZE_BYTES        = 22
 
 	INDEX_BLOCK_LEN_SIZE    = 4
 	INDEX_BLOCK_OFFSET_SIZE = 4
 
-	FOOTER_INDEX_OFFSET_SIZE = 4
+	FOOTER_INDEX_OFFSET_SIZE = 8
 	FOOTER_INDEX_LEN_SIZE    = 4
 	FOOTER_VERSION_SIZE      = 2
 	FOOTER_MAGIC_SIZE        = 8
@@ -210,7 +210,7 @@ func MarshalSSTFooter(sstFooter *SSTFooter) []byte {
 	marshalled := make([]byte, FOOTER_SIZE_BYTES)
 
 	offset := 0
-	binary.LittleEndian.PutUint32(marshalled[offset:offset+FOOTER_INDEX_OFFSET_SIZE], sstFooter.indexOffset)
+	binary.LittleEndian.PutUint64(marshalled[offset:offset+FOOTER_INDEX_OFFSET_SIZE], sstFooter.indexOffset)
 	offset += FOOTER_INDEX_OFFSET_SIZE
 
 	binary.LittleEndian.PutUint32(marshalled[offset:offset+FOOTER_INDEX_LEN_SIZE], sstFooter.indexSize)
@@ -227,7 +227,7 @@ func MarshalSSTFooter(sstFooter *SSTFooter) []byte {
 func UnMarshalSSTFooter(sstFooterBytes []byte) *SSTFooter {
 	offset := 0
 
-	indexOffset := binary.LittleEndian.Uint32(sstFooterBytes[offset:])
+	indexOffset := binary.LittleEndian.Uint64(sstFooterBytes[offset:])
 	offset += FOOTER_INDEX_OFFSET_SIZE
 
 	indexLen := binary.LittleEndian.Uint32(sstFooterBytes[offset:])
