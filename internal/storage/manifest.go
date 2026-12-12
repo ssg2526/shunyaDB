@@ -177,6 +177,9 @@ func (manifest *Manifest) UnMarshalManifestEntry(marshalEntryBytes []byte) (mani
 		sstFileNum := binary.LittleEndian.Uint64(marshalEntryBytes[offset:])
 		offset += MANIFEST_FILE_NUM_SIZE
 
+		sstSize := binary.LittleEndian.Uint64(marshalEntryBytes[offset:])
+		offset += MANIFEST_SST_FILE_SIZE
+
 		entryType := constants.EntryType(marshalEntryBytes[offset])
 		offset += MANIFEST_ENTRY_TYPE_SIZE
 
@@ -193,6 +196,7 @@ func (manifest *Manifest) UnMarshalManifestEntry(marshalEntryBytes []byte) (mani
 			minKey:     minKey,
 			maxKey:     maxKey,
 			sstFileNum: sstFileNum,
+			sstSize:    sstSize,
 			entryType:  entryType,
 			level:      level,
 			minLsn:     minLsn,

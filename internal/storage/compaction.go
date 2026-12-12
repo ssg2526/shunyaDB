@@ -42,8 +42,9 @@ func (storage *Storage) StartCompactionCleanerWorker() {
 			}
 			if tmpHead != storage.manifest.versionHead {
 				storage.manifest.versionHead.Next = tmpHead
+			} else {
+				storage.manifest.versionHead.Next = manPtr
 			}
-			storage.manifest.versionHead.Next = manPtr
 
 		case <-storage.ctx.Done():
 			return
