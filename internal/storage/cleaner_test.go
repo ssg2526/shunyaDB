@@ -206,19 +206,19 @@ func TestCleanerLeavesOnlyLiveFiles(t *testing.T) {
 	}
 }
 
+// Readers run while writers keep triggering flushes, compactions and file deletion.
+// Writers only rewrite the values the model already has, so every read has one right answer.
 func TestReadersDuringCompactionAndCleanup(t *testing.T) {
-	if os.Getenv("SHUNYA_CONCURRENCY_TESTS") == "" {
-		t.Skip("set SHUNYA_CONCURRENCY_TESTS=1 to run")
-	}
 	s := newTestStorage(t)
 
 	const numKeys = 1500
 	model := map[string][]byte{}
-	var lsn constants.LsnType
+	// readers use the latest LSN at the time of each read, like a server request does
+	var lastLsn atomic.Uint64
 	for i := range numKeys {
 		k := fmt.Sprintf("key-%05d", i)
 		v := fmt.Appendf(nil, "val-%d-%s", i, bytes.Repeat([]byte("x"), i%150))
-		lsn = put(s, []byte(k), v)
+		lastLsn.Store(uint64(put(s, []byte(k), v)))
 		model[k] = v
 	}
 	keys := make([]string, 0, numKeys)
@@ -237,7 +237,6 @@ func TestReadersDuringCompactionAndCleanup(t *testing.T) {
 		stop.Store(true)
 	}
 
-	readLsn := lsn
 	for g := range 4 {
 		wg.Add(1)
 		go func() {
@@ -246,13 +245,13 @@ func TestReadersDuringCompactionAndCleanup(t *testing.T) {
 			for !stop.Load() {
 				if r.IntN(4) > 0 {
 					k := keys[r.IntN(len(keys))]
-					if got := s.Get([]byte(k), readLsn); !bytes.Equal(got, model[k]) {
+					if got := s.Get([]byte(k), constants.LsnType(lastLsn.Load())); !bytes.Equal(got, model[k]) {
 						report("Get(%q) during compaction = %.30q, want %.30q", k, got, model[k])
 					}
 					continue
 				}
 				i := r.IntN(len(keys))
-				resp := s.Range([]byte(keys[i]), nil, 50, readLsn)
+				resp := s.Range([]byte(keys[i]), nil, 50, constants.LsnType(lastLsn.Load()))
 				for j, d := range resp.Data {
 					if i+j >= len(keys) {
 						report("range from %q returned more keys than exist", keys[i])
@@ -273,7 +272,7 @@ func TestReadersDuringCompactionAndCleanup(t *testing.T) {
 			break
 		}
 		k := keys[r.IntN(len(keys))]
-		put(s, []byte(k), model[k])
+		lastLsn.Store(uint64(put(s, []byte(k), model[k])))
 	}
 	waitIdle(t, s)
 	stop.Store(true)

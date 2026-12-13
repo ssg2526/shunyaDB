@@ -102,3 +102,28 @@ func TestRangeAgainstModel(t *testing.T) {
 		checkRange(numOps, key(0), nil, limit)
 	}
 }
+
+func TestRangeReleasesFiles(t *testing.T) {
+	s := newManualStorage(t)
+	var lsn constants.LsnType
+
+	files := []uint64{
+		flushL0(t, s, &lsn, kv{key: "k1", val: "a"}, kv{key: "k3", val: "a"}),
+		flushL0(t, s, &lsn, kv{key: "k2", val: "b"}, kv{key: "k4", val: "b"}),
+	}
+
+	// a full scan, one that stops at the limit and one that stops at the end key
+	scanAll(t, s, nil, nil, 100, lsn)
+	s.Range(nil, nil, 1, lsn)
+	s.Range([]byte("k1"), []byte("k2"), 100, lsn)
+
+	for _, fn := range files {
+		sstRead, ok := s.cacheManager.OpenSstCache.GetIfPresent(fn)
+		if !ok {
+			t.Fatalf("file %d was never opened by Range", fn)
+		}
+		if refs := sstRead.RefCounter.Load(); refs != 1 {
+			t.Fatalf("file %d has %d references after Range returned, want 1 (the open-file cache's own)", fn, refs)
+		}
+	}
+}

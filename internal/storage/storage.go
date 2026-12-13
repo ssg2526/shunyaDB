@@ -175,6 +175,8 @@ func (storage *Storage) Get(key []byte, lsn constants.LsnType) []byte {
 }
 
 func (storage *Storage) Range(startKey []byte, endKey []byte, limit int, lsnSnapshot constants.LsnType) constants.RangeResponse {
+
+	curMtQ := *storage.mtQPtr.Load()
 	manifestVersion := storage.manifest.AcquireRef()
 	defer storage.manifest.ReleaseRef(manifestVersion)
 	iteratorArraySize := 0
@@ -184,7 +186,6 @@ func (storage *Storage) Range(startKey []byte, endKey []byte, limit int, lsnSnap
 		}
 	}
 
-	curMtQ := *storage.mtQPtr.Load()
 	iteratorArray := make([]iterator.Iterator, 0, len(curMtQ)+iteratorArraySize)
 
 	for i := len(curMtQ) - 1; i >= 0; i-- {
@@ -196,6 +197,7 @@ func (storage *Storage) Range(startKey []byte, endKey []byte, limit int, lsnSnap
 	}
 
 	vIt := iterator.NewVisibleIterator(iterator.NewMergeIterator(iteratorArray), lsnSnapshot)
+	defer vIt.Close()
 
 	rangeData := make([]constants.RangeData, 0, 100)
 	vIt.SeekGE(startKey)
