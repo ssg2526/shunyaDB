@@ -9,7 +9,6 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/ssg2526/shunya/config"
 	"github.com/ssg2526/shunya/internal/compaction"
 	constants "github.com/ssg2526/shunya/internal/constants"
 	"github.com/ssg2526/shunya/internal/iterator"
@@ -31,7 +30,7 @@ func (storage *Storage) StartCompactionCleanerWorker() {
 			storage.manifest.appendMu.Unlock()
 			for manPtr != currVersion && manPtr.refCounter.Load() == 0 {
 				for _, staleSstNum := range manPtr.staleSstFileList {
-					err := os.Remove(path.Join(config.ShunyaConfigs.DataDir, fmt.Sprintf("%016d", staleSstNum)+".sst"))
+					err := os.Remove(path.Join(storage.dataDir, fmt.Sprintf("%016d", staleSstNum)+".sst"))
 					if err != nil {
 						fmt.Printf("couldn't delete sstable %d", staleSstNum)
 						tmpHead.Next = manPtr

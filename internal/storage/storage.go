@@ -30,6 +30,7 @@ type Storage struct {
 	compactionQPtr        atomic.Pointer[[]*compaction.Plan]
 	compactionQueue       chan *compaction.Plan
 	compactionCleanTicker *time.Ticker
+	dataDir               string
 	ctx                   context.Context
 	cancel                context.CancelFunc
 }
@@ -84,6 +85,7 @@ func InitStorage() (*Storage, error) {
 		cacheManager:          sstable.InitCacheManager(),
 		compactionQueue:       make(chan *compaction.Plan, config.ShunyaConfigs.CompactionQueueSize),
 		compactionCleanTicker: time.NewTicker(time.Duration(config.ShunyaConfigs.CompactionCleanIntervalMs) * time.Millisecond),
+		dataDir:               config.ShunyaConfigs.DataDir,
 		picker:                picker,
 		ctx:                   ctx,
 		cancel:                cancel,
@@ -134,19 +136,11 @@ func (storage *Storage) addMemTable() memtable.Memtable {
 }
 
 func (storage *Storage) Get(key []byte, lsn constants.LsnType) []byte {
-	data, lookupResult := storage.activeMem.Get(key, lsn)
-
-	if lookupResult != constants.KeyNotFound {
-		return data
-	}
-
 	curMtQ := *storage.mtQPtr.Load()
 	for i := len(curMtQ) - 1; i >= 0; i-- {
-		if curMtQ[i] != storage.activeMem {
-			data, lookupResult = curMtQ[i].Get(key, lsn)
-			if lookupResult != constants.KeyNotFound {
-				return data
-			}
+		data, lookupResult := curMtQ[i].Get(key, lsn)
+		if lookupResult != constants.KeyNotFound {
+			return data
 		}
 	}
 

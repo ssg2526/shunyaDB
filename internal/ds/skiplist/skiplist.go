@@ -3,20 +3,22 @@ package skiplist
 import (
 	"bytes"
 	"math/rand"
+	"sync/atomic"
 
 	constants "github.com/ssg2526/shunya/internal/constants"
 )
 
 type Node struct {
-	key      []byte
-	versions []Version
-	lvlPtrs  []*Node
+	key     []byte
+	version atomic.Pointer[Version]
+	next    []atomic.Pointer[Node]
 }
 
 type Version struct {
 	value     []byte
 	lsn       constants.LsnType
 	entryType constants.EntryType
+	next      *Version
 }
 
 type Skiplist struct {
@@ -26,19 +28,18 @@ type Skiplist struct {
 	size      int
 }
 
-//TODO: Need to do handle concurrent cases for correctness
-
 func newNode(key []byte, value []byte, lsn constants.LsnType, entryType constants.EntryType, lvl int) *Node {
-	versions := []Version{{value: value, lsn: lsn, entryType: entryType}}
-	return &Node{key: key, versions: versions, lvlPtrs: make([]*Node, lvl+1)}
+	node := &Node{key: key, next: make([]atomic.Pointer[Node], lvl+1)}
+	version := Version{value: value, lsn: lsn, entryType: entryType, next: nil}
+	node.version.Store(&version)
+	return node
 }
 
 func NewSkiplist(threshold float64, maxLevel int) *Skiplist {
 	return &Skiplist{
 		head: &Node{
-			key:      nil,
-			versions: []Version{{value: nil, lsn: 0}},
-			lvlPtrs:  make([]*Node, maxLevel),
+			key:  nil,
+			next: make([]atomic.Pointer[Node], maxLevel),
 		},
 		threshold: threshold,
 		maxLevel:  maxLevel}
@@ -53,19 +54,22 @@ func (skipList *Skiplist) Get(key []byte, snapshotLsn constants.LsnType) ([]byte
 	curr := skipList.head
 
 	for i := skipList.maxLevel - 1; i >= 0; i-- {
-
-		for curr.lvlPtrs[i] != nil && bytes.Compare(curr.lvlPtrs[i].key, key) < 0 {
-			curr = curr.lvlPtrs[i]
+		next := curr.next[i].Load()
+		for next != nil && bytes.Compare(next.key, key) < 0 {
+			curr = next
+			next = next.next[i].Load()
 		}
+		if next != nil && bytes.Equal(next.key, key) {
+			curVersion := next.version.Load()
 
-		if curr.lvlPtrs[i] != nil && bytes.Compare(curr.lvlPtrs[i].key, key) == 0 {
-			for j := len(curr.lvlPtrs[i].versions) - 1; j >= 0; j-- {
-				if curr.lvlPtrs[i].versions[j].lsn <= snapshotLsn {
-					if curr.lvlPtrs[i].versions[j].entryType == constants.DelEntry {
+			for curVersion != nil {
+				if curVersion.lsn <= snapshotLsn {
+					if curVersion.entryType == constants.DelEntry {
 						return nil, constants.KeyDeleted
 					}
-					return curr.lvlPtrs[i].versions[j].value, constants.KeyFound
+					return curVersion.value, constants.KeyFound
 				}
+				curVersion = curVersion.next
 			}
 			return nil, constants.KeyNotFound
 		}
@@ -73,23 +77,26 @@ func (skipList *Skiplist) Get(key []byte, snapshotLsn constants.LsnType) ([]byte
 	return nil, constants.KeyNotFound
 }
 
-// TODO: need to handle concurrent writes yet - choose either single write or lock free model
 func (skipList *Skiplist) Put(key []byte, value []byte, lsn constants.LsnType, entryType constants.EntryType) {
 	nodeList := make([]*Node, skipList.maxLevel)
 
 	curr := skipList.head
 
 	for i := skipList.maxLevel - 1; i >= 0; i-- {
-		for curr.lvlPtrs[i] != nil && bytes.Compare(curr.lvlPtrs[i].key, key) < 0 {
-			curr = curr.lvlPtrs[i]
+		next := curr.next[i].Load()
+		for next != nil && bytes.Compare(next.key, key) < 0 {
+			curr = next
+			next = next.next[i].Load()
 		}
 		nodeList[i] = curr
 	}
 
-	target := nodeList[0].lvlPtrs[0]
+	target := nodeList[0].next[0].Load()
 	if target != nil && bytes.Equal(target.key, key) {
-		if target.versions[len(target.versions)-1].lsn < lsn {
-			target.versions = append(target.versions, Version{value: value, lsn: lsn, entryType: entryType})
+		targetVersion := target.version.Load()
+		if targetVersion.lsn < lsn {
+			newVersion := &Version{value: value, lsn: lsn, entryType: entryType, next: targetVersion}
+			target.version.Store(newVersion)
 			skipList.size += len(value) + 8
 			return
 		}
@@ -108,11 +115,10 @@ func (skipList *Skiplist) Put(key []byte, value []byte, lsn constants.LsnType, e
 
 	node := newNode(key, value, lsn, entryType, insertLvl)
 
-	for i := len(nodeList) - 1; i >= 0; i-- {
-		if i <= insertLvl {
-			node.lvlPtrs[i] = nodeList[i].lvlPtrs[i]
-			nodeList[i].lvlPtrs[i] = node
-		}
+	for i := 0; i < len(nodeList) && i <= insertLvl; i++ {
+		nodeNext := nodeList[i].next[i].Load()
+		node.next[i].Store(nodeNext)
+		nodeList[i].next[i].Store(node)
 	}
 	skipList.size += len(key) + len(value) + 8 // to be improved lated
 }

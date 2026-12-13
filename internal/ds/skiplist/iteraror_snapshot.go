@@ -8,16 +8,16 @@ import (
 )
 
 type SkipListIterator struct {
-	head       *Node // to be checked if this is needed later
-	node       *Node
-	versionIdx int
+	head    *Node // to be checked if this is needed later
+	node    *Node
+	version *Version
 }
 
 func (skiplist *Skiplist) NewSkipListIterator() iterator.Iterator {
 	return &SkipListIterator{
-		head:       skiplist.head,
-		node:       skiplist.head,
-		versionIdx: -1,
+		head:    skiplist.head,
+		node:    skiplist.head,
+		version: nil,
 	}
 }
 
@@ -29,53 +29,51 @@ func (it *SkipListIterator) Valid() bool {
 }
 
 func (it *SkipListIterator) SeekGE(key []byte, lsn constants.LsnType) {
-	n := it.head
+	currNode := it.head
 
-	for i := len(n.lvlPtrs) - 1; i >= 0; i-- {
-		for n.lvlPtrs[i] != nil && bytes.Compare(n.lvlPtrs[i].key, key) < 0 {
-			n = n.lvlPtrs[i]
+	for i := len(currNode.next) - 1; i >= 0; i-- {
+		nextNode := currNode.next[i].Load()
+		for nextNode != nil && bytes.Compare(nextNode.key, key) < 0 {
+			currNode = nextNode
+			nextNode = nextNode.next[i].Load()
 		}
 	}
 
-	it.node = n.lvlPtrs[0]
+	it.node = currNode.next[0].Load()
 	if it.node == nil {
 		return
 	}
 
-	if bytes.Equal(it.node.key, key) && it.node.versions[0].lsn <= lsn {
-		for i := len(it.node.versions) - 1; i >= 0; i-- {
-			if it.node.versions[i].lsn <= lsn {
-				it.versionIdx = i
+	it.version = it.node.version.Load()
+	if bytes.Equal(it.node.key, key) {
+		for it.version != nil {
+			if it.version.lsn <= lsn {
 				return
 			}
-		}
-		it.node = n.lvlPtrs[0]
-		if it.node == nil {
-			return
+			it.version = it.version.next
 		}
 	}
-
-	it.versionIdx = len(it.node.versions) - 1
+	it.version = it.node.version.Load()
 }
 
 func (it *SkipListIterator) Next() {
 	if it.Valid() {
-		if it.versionIdx > 0 {
-			it.versionIdx--
+		if it.version.next != nil {
+			it.version = it.version.next
 			return
 		}
 
-		it.node = it.node.lvlPtrs[0]
+		it.node = it.node.next[0].Load()
 		if it.node != nil {
-			it.versionIdx = len(it.node.versions) - 1
+			it.version = it.node.version.Load()
 		}
 	}
 }
 
 func (it *SkipListIterator) First() {
-	it.node = it.head.lvlPtrs[0]
+	it.node = it.head.next[0].Load()
 	if it.node != nil {
-		it.versionIdx = len(it.node.versions) - 1
+		it.version = it.node.version.Load()
 	}
 }
 
@@ -83,8 +81,8 @@ func (it *SkipListIterator) Key() constants.InternalKey {
 	if it.Valid() {
 		return constants.InternalKey{
 			Key:       it.node.key,
-			Lsn:       it.node.versions[it.versionIdx].lsn,
-			EntryType: it.node.versions[it.versionIdx].entryType,
+			Lsn:       it.version.lsn,
+			EntryType: it.version.entryType,
 		}
 	}
 	return constants.InternalKey{}
@@ -95,11 +93,11 @@ func (it *SkipListIterator) Value() []byte {
 		return nil
 	}
 
-	return it.node.versions[it.versionIdx].value
+	return it.version.value
 }
 
 func (it *SkipListIterator) Close() {
 	it.node = nil
 	it.head = nil
-	it.versionIdx = -1
+	it.version = nil
 }
