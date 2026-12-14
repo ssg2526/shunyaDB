@@ -69,7 +69,9 @@ func InitWal() *WAL {
 		cancel:            cancel,
 	}
 
-	go wal.syncWalBufferToDisk()
+	if !wal.shouldFsync {
+		go wal.syncWalBufferToDisk()
+	}
 
 	return wal
 }
@@ -94,6 +96,10 @@ func (wal *WAL) AppendToWal(commandData []byte) constants.LsnType {
 			// fmt.Println(err)
 		}
 		// handle err
+	}
+	if wal.shouldFsync {
+		wal.bufWriter.Flush()
+		wal.currSegment.Sync()
 	}
 	wal.currSegmentOffset += walEntryByteLength
 	return constants.LsnType(newLsn)

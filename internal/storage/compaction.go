@@ -172,6 +172,7 @@ func appendPutOpToManifestEntry(sst *sstable.SSTable, targetLvl int, manifestEnt
 		minLsn:     sst.MinLsn,
 		maxLsn:     sst.MaxLsn,
 	}
+	manifestEntry.maxLsn = max(manifestEntry.maxLsn, manifestOp.maxLsn)
 	manifestEntry.manifestOps = append(manifestEntry.manifestOps, manifestOp)
 }
 

@@ -69,7 +69,7 @@ func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
 		maxLsn:     sstable.MaxLsn,
 	}
 	//TODO: rotate manifest on size full
-	err := storage.manifest.AppendToManifest(&ManifestEntry{manifestOps: manifestOps})
+	err := storage.manifest.AppendToManifest(&ManifestEntry{manifestOps: manifestOps, maxLsn: manifestOps[0].maxLsn})
 	if err != nil {
 		fmt.Println("append to manifest err", err)
 	}

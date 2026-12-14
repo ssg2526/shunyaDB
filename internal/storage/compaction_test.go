@@ -399,9 +399,20 @@ func TestFileSizeMatchesDisk(t *testing.T) {
 	}
 	checkSizes("live version", s.manifest.currentVersion.Levels)
 
+	live := liveFiles(s)
 	replayed, err := InitManifest()
 	if err != nil {
 		t.Fatal(err)
+	}
+	var replayedFiles []uint64
+	for _, level := range replayed.currentVersion.Levels {
+		for _, m := range level {
+			replayedFiles = append(replayedFiles, m.SstFileNum)
+		}
+	}
+	slices.Sort(replayedFiles)
+	if !slices.Equal(replayedFiles, live) {
+		t.Fatalf("manifest replay rebuilt files %v, live version has %v", replayedFiles, live)
 	}
 	checkSizes("after manifest replay", replayed.currentVersion.Levels)
 }

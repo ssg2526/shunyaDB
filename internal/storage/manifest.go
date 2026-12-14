@@ -8,8 +8,11 @@ import (
 	"hash/crc64"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -32,6 +35,7 @@ const (
 	MANIFEST_LEVEL_SIZE          = 4
 	MANIFEST_LSN_SIZE            = 8
 	MANIFEST_CHECKSUM_SIZE       = 8
+	MANIFEST_MAX_LSN_SIZE        = 8
 	MANIFEST_RECORD_SIZE_WO_KEYS = MANIFEST_FILE_NUM_SIZE + MANIFEST_SST_FILE_SIZE + MANIFEST_ENTRY_TYPE_SIZE + MANIFEST_LEVEL_SIZE + 2*MANIFEST_LSN_SIZE + 2*MANIFEST_KEY_LEN_SIZE
 )
 
@@ -47,6 +51,7 @@ type Manifest struct {
 	currentVersion *Version
 	versionHead    *Version
 	maxSStFileNum  uint64
+	maxLsn         constants.LsnType
 }
 
 type ManifestOp struct {
@@ -69,6 +74,7 @@ type Version struct {
 
 type ManifestEntry struct {
 	manifestOps []ManifestOp
+	maxLsn      constants.LsnType
 }
 
 func InitManifest() (*Manifest, error) {
@@ -83,11 +89,12 @@ func InitManifest() (*Manifest, error) {
 		size:         size,
 	}
 
-	currentVersion, err := manifest.ReplayManifestFile()
+	currentVersion, maxLsn, err := manifest.ReplayManifestFile()
 	if err != nil {
 		return nil, err
 	}
 	manifest.currentVersion = currentVersion
+	manifest.maxLsn = maxLsn
 	manifest.versionHead = &Version{Next: currentVersion}
 
 	return manifest, nil
@@ -102,7 +109,7 @@ func (manifest *Manifest) MarshalManifestEntry(manifestEntry *ManifestEntry) []b
 	opCount := len(manifestEntry.manifestOps)
 	opsSize := opCount*MANIFEST_RECORD_SIZE_WO_KEYS + totalKeyLengths
 
-	remainingSize := MANIFEST_OP_COUNT_SIZE + opsSize + MANIFEST_CHECKSUM_SIZE
+	remainingSize := MANIFEST_OP_COUNT_SIZE + opsSize + MANIFEST_MAX_LSN_SIZE + MANIFEST_CHECKSUM_SIZE
 	totalSize := MANIFEST_ENTRY_BYTES_SIZE + remainingSize
 
 	marshalled := make([]byte, totalSize)
@@ -147,16 +154,16 @@ func (manifest *Manifest) MarshalManifestEntry(manifestEntry *ManifestEntry) []b
 		offset += MANIFEST_LSN_SIZE
 	}
 
+	manifest.maxLsn = max(manifest.maxLsn, manifestEntry.maxLsn)
+	binary.LittleEndian.PutUint64(marshalled[offset:], uint64(manifest.maxLsn))
+	offset += MANIFEST_MAX_LSN_SIZE
 	checksum := crc64.Checksum(marshalled[MANIFEST_ENTRY_BYTES_SIZE:offset], manifestCrc64Table)
 	binary.LittleEndian.PutUint64(marshalled[offset:], checksum)
-
 	return marshalled
 }
 
 func (manifest *Manifest) UnMarshalManifestEntry(marshalEntryBytes []byte) (manifestEntry *ManifestEntry) {
 	offset := 0
-
-	offset += MANIFEST_ENTRY_BYTES_SIZE
 
 	opCount := binary.LittleEndian.Uint16(marshalEntryBytes[offset:])
 	offset += MANIFEST_OP_COUNT_SIZE
@@ -204,15 +211,19 @@ func (manifest *Manifest) UnMarshalManifestEntry(marshalEntryBytes []byte) (mani
 		})
 	}
 
+	maxLsn := constants.LsnType(binary.LittleEndian.Uint64(marshalEntryBytes[offset:]))
+	offset += MANIFEST_MAX_LSN_SIZE
+
 	return &ManifestEntry{
 		manifestOps: manifestOps,
+		maxLsn:      maxLsn,
 	}
 }
 
 func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
-	manifestEntryBytes := manifest.MarshalManifestEntry(manifestEntry)
 	manifest.appendMu.Lock()
 	defer manifest.appendMu.Unlock()
+	manifestEntryBytes := manifest.MarshalManifestEntry(manifestEntry)
 	if _, err := manifest.bufWriter.Write(manifestEntryBytes); err != nil {
 		return err
 	}
@@ -266,31 +277,25 @@ func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
 	return nil
 }
 
-func (manifest *Manifest) GetMaxLsn() constants.LsnType {
-	levels := manifest.currentVersion.Levels
-	lastInd := len(levels[0]) - 1
-	if lastInd < 0 {
-		return 0
-	}
-	return levels[0][lastInd].MaxLsn
-}
-
-func (manifest *Manifest) ReplayManifestFile() (*Version, error) {
+func (manifest *Manifest) ReplayManifestFile() (*Version, constants.LsnType, error) {
 	maxSStFileNum := uint64(0)
 	if _, err := manifest.manifestFile.Seek(0, io.SeekStart); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	live := make(map[uint64]ManifestOp)
+	maxLsn := constants.LsnType(0)
 
 	for {
 		manifestEntry, err := manifest.ReadNextManifestEntry(manifest.manifestFile)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if manifestEntry == nil {
 			break
 		}
+
+		maxLsn = max(maxLsn, manifestEntry.maxLsn)
 
 		for _, manifestOp := range manifestEntry.manifestOps {
 
@@ -311,6 +316,7 @@ func (manifest *Manifest) ReplayManifestFile() (*Version, error) {
 			MinKey:     manifestOp.minKey,
 			MaxKey:     manifestOp.maxKey,
 			SstFileNum: manifestOp.sstFileNum,
+			SstSize:    manifestOp.sstSize,
 			MinLsn:     manifestOp.minLsn,
 			MaxLsn:     manifestOp.maxLsn,
 		})
@@ -323,9 +329,11 @@ func (manifest *Manifest) ReplayManifestFile() (*Version, error) {
 	}
 	manifest.maxSStFileNum = maxSStFileNum
 
+	cleanupStaleSst(levels)
+
 	return &Version{
 		Levels: levels,
-	}, nil
+	}, maxLsn, nil
 }
 
 func (manifest *Manifest) ReadNextManifestEntry(manifestFile *os.File) (*ManifestEntry, error) {
@@ -434,4 +442,39 @@ func updateCurrentPtrFileAtomically(dataDir string, currentManifestFileNum uint6
 	}
 
 	return os.Rename(tmpPtrFilename, currPtrFileName)
+}
+
+func cleanupStaleSst(levels [][]sstable.SSTableMeta) {
+	sstmap := make(map[uint64]struct{})
+	for _, level := range levels {
+		for _, sstMeta := range level {
+			sstmap[sstMeta.SstFileNum] = struct{}{}
+		}
+	}
+
+	entries, err := os.ReadDir(path.Join(config.ShunyaConfigs.DataDir))
+	if err != nil {
+
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		filename := strings.Split(entry.Name(), ".")
+		fileStrName := filename[0]
+
+		if len(filename) > 1 && filename[1] == "sst" {
+			fileNum, err := strconv.ParseUint(fileStrName, 10, 64)
+			if err != nil {
+
+			}
+			if _, ok := sstmap[fileNum]; !ok {
+				err := os.Remove(path.Join(config.ShunyaConfigs.DataDir, entry.Name()))
+				if err != nil {
+
+				}
+			}
+		}
+	}
 }
