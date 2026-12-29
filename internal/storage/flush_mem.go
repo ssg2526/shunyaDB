@@ -27,21 +27,9 @@ func (storage *Storage) StartIdleFlushWorker(maxLifetime time.Duration) {
 	for {
 		select {
 		case <-storage.idleFlushTicker.C:
-			storage.mu.Lock()
-			if storage.activeMem.Size() > 0 && time.Since(storage.activeMem.GetCreationTime()) >= maxLifetime {
-				storage.activeMem.Freeze()
-				memToflush := storage.activeMem
-				storage.activeMem = storage.addMemTable()
-				storage.mu.Unlock()
-				select {
-				case <-storage.ctx.Done():
-					return
-				case storage.flushQueue <- memToflush:
-				}
-
-				continue
-			}
-			storage.mu.Unlock()
+			storage.rotateMemTableIf(func(active memtable.Memtable) bool {
+				return active.Size() > 0 && time.Since(active.GetCreationTime()) >= maxLifetime
+			})
 
 		case <-storage.ctx.Done():
 			return

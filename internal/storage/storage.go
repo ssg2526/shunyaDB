@@ -19,7 +19,11 @@ import (
 )
 
 type Storage struct {
-	mu                    sync.Mutex
+	mu sync.Mutex
+	// rotateMu is held from freezing a memtable until it is in flushQueue, so
+	// memtables are queued in the order they were frozen. Lock it before mu,
+	// never while holding mu: the flush loop needs mu to drain the queue.
+	rotateMu              sync.Mutex
 	bg                    sync.WaitGroup
 	mtQPtr                atomic.Pointer[[]memtable.Memtable]
 	activeMem             memtable.Memtable
@@ -320,8 +324,10 @@ func (storage *Storage) Del(key []byte) error {
 }
 
 func (storage *Storage) applyToMemtable(op constants.EntryType, key, value []byte, lsn constants.LsnType) {
+	storage.rotateMemTableIf(func(active memtable.Memtable) bool {
+		return active.Size() > storage.memtableFlushSize
+	})
 	storage.mu.Lock()
-	storage.checkMemTableForFreeze()
 	defer storage.mu.Unlock()
 	if op == constants.DelEntry {
 		storage.activeMem.Put(key, value, lsn, constants.DelEntry)
@@ -331,19 +337,34 @@ func (storage *Storage) applyToMemtable(op constants.EntryType, key, value []byt
 
 }
 
-func (storage *Storage) checkMemTableForFreeze() {
-	if storage.activeMem.Size() > storage.memtableFlushSize {
-		storage.activeMem.Freeze()
-		memToflush := storage.activeMem
-		storage.activeMem = storage.addMemTable()
+// rotateMemTableIf freezes the active memtable and queues it for flushing if
+// shouldFreeze, called with mu held, says so. It blocks while the flush queue is full.
+//
+// Flushing a newer memtable before an older one would move the manifest's flushed
+// LSN past writes that are only in the WAL, and put L0 files in the wrong order.
+func (storage *Storage) rotateMemTableIf(shouldFreeze func(active memtable.Memtable) bool) {
+	storage.rotateMu.Lock()
+	defer storage.rotateMu.Unlock()
+
+	// Once one memtable has been left unqueued because of shutdown, no later one
+	// may be queued either. The WAL replays them all on the next start.
+	if storage.ctx.Err() != nil {
+		return
+	}
+
+	storage.mu.Lock()
+	if !shouldFreeze(storage.activeMem) {
 		storage.mu.Unlock()
-		select {
-		case <-storage.ctx.Done():
-			storage.mu.Lock()
-			return
-		case storage.flushQueue <- memToflush:
-		}
-		storage.mu.Lock()
+		return
+	}
+	storage.activeMem.Freeze()
+	memToFlush := storage.activeMem
+	storage.activeMem = storage.addMemTable()
+	storage.mu.Unlock()
+
+	select {
+	case <-storage.ctx.Done():
+	case storage.flushQueue <- memToFlush:
 	}
 }
 
