@@ -236,6 +236,16 @@ printf '#!/bin/sh\nexec ./scripts/check.sh\n' > .git/hooks/pre-push
 chmod +x .git/hooks/pre-push
 ```
 
+To check that a change hasn't made writes much slower, compare your working tree with
+a commit (default `HEAD`) in a short benchmark run, about 5 minutes:
+
+```sh
+./scripts/bench-quick.sh          # or: ./scripts/bench-quick.sh main
+```
+
+It fails if a median is more than 10% slower (`BENCH_THRESHOLD`). The other settings
+are listed at the top of the script.
+
 ### Layout
 
 | Path | Contents |

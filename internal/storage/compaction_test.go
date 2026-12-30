@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/ssg2526/shunyaDB/config"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/compaction"
-	"github.com/ssg2526/shunyaDB/internal/constants"
 	"github.com/ssg2526/shunyaDB/internal/memtable"
 	"github.com/ssg2526/shunyaDB/internal/sstable"
 )

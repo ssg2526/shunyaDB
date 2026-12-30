@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	contsants "github.com/ssg2526/shunyaDB/internal/constants"
+	contsants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/memtable"
 	"github.com/ssg2526/shunyaDB/internal/sstable"
 )

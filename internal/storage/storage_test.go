@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/ssg2526/shunyaDB/config"
-	"github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 )
 
 func testConfig(t *testing.T) {
