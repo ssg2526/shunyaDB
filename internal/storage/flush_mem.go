@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -11,6 +12,11 @@ import (
 	"github.com/ssg2526/shunyaDB/internal/sstable"
 )
 
+const (
+	flushRetryMinDelay = 100 * time.Millisecond
+	flushRetryMaxDelay = 10 * time.Second
+)
+
 func (storage *Storage) StartFlushLoop() {
 	for {
 		select {
@@ -18,8 +24,31 @@ func (storage *Storage) StartFlushLoop() {
 			return
 		case memtable := <-storage.flushQueue:
 			slog.Info("Flushing mem")
-			storage.FlushMemTable(memtable)
+			if !storage.flushUntilDone(memtable) {
+				return
+			}
 		}
+	}
+}
+
+// flushUntilDone retries a failing flush with backoff. No later memtable may be
+// flushed before this one, or the manifest's flushed LSN would pass writes that
+// exist only in the WAL. So while it fails, the queue fills and writes block. It
+// reports false if shutdown started first, leaving the memtable to WAL replay.
+func (storage *Storage) flushUntilDone(memTable memtable.Memtable) bool {
+	delay := flushRetryMinDelay
+	for {
+		err := storage.FlushMemTable(memTable)
+		if err == nil {
+			return true
+		}
+		slog.Error("memtable flush failed, will retry", "err", err, "retryIn", delay)
+		select {
+		case <-storage.ctx.Done():
+			return false
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, flushRetryMaxDelay)
 	}
 }
 
@@ -49,40 +78,59 @@ func (storage *Storage) StartIdleFlushWorker(maxLifetime time.Duration) {
 	}
 }
 
-func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
-	newFileNum := atomic.AddUint64(&storage.manifest.maxSStFileNum, 1)
-	sstable := sstable.OpenSSTable(newFileNum)
+// writeMemtable writes a memtable to a new SST. On error no file is left behind.
+func writeMemtable(memTable memtable.Memtable, fileNum uint64) (*sstable.SSTable, error) {
+	sst, err := sstable.OpenSSTable(fileNum)
+	if err != nil {
+		return nil, err
+	}
 
 	it := memTable.NewRawIterator()
-
-	it.First()
-	for it.Valid() {
-		sstable.FlushStream(it)
-		it.Next()
+	for it.First(); it.Valid(); it.Next() {
+		if err := sst.FlushStream(it); err != nil {
+			sst.Abort()
+			return nil, err
+		}
 	}
-	sstable.FinishFlush()
+	if err := sst.FinishFlush(); err != nil {
+		sst.Abort()
+		return nil, err
+	}
+	sst.Close()
+	return sst, nil
+}
 
-	// flushResult := sstable.Flush(memTable)
+// FlushMemTable writes a memtable to L0 and then drops it from memory. On error
+// the memtable is kept and still serves reads.
+func (storage *Storage) FlushMemTable(memTable memtable.Memtable) error {
+	newFileNum := atomic.AddUint64(&storage.manifest.maxSStFileNum, 1)
+	sst, err := writeMemtable(memTable, newFileNum)
+	if err != nil {
+		return err
+	}
 
 	manifestOps := make([]ManifestOp, 1)
 	manifestOps[0] = ManifestOp{
-		minKey:     sstable.MinKey,
-		maxKey:     sstable.MaxKey,
+		minKey:     sst.MinKey,
+		maxKey:     sst.MaxKey,
 		sstFileNum: newFileNum,
-		sstSize:    sstable.SstSize,
+		sstSize:    sst.SstSize,
 		entryType:  contsants.PutEntry,
 		level:      uint32(0),
-		minLsn:     sstable.MinLsn,
-		maxLsn:     sstable.MaxLsn,
+		minLsn:     sst.MinLsn,
+		maxLsn:     sst.MaxLsn,
 	}
 	//TODO: rotate manifest on size full
-	err := storage.manifest.AppendToManifest(&ManifestEntry{manifestOps: manifestOps, maxLsn: manifestOps[0].maxLsn})
+	err = storage.manifest.AppendToManifest(&ManifestEntry{manifestOps: manifestOps, maxLsn: manifestOps[0].maxLsn})
 	if err != nil {
-		slog.Error("append to manifest err", "err", err)
+		if !errors.Is(err, errManifestBroken) {
+			sstable.Remove(newFileNum)
+		}
+		return err
 	}
 
 	if storage.ctx.Err() != nil {
-		return
+		return nil
 	}
 
 	storage.manifest.appendMu.Lock()
@@ -95,8 +143,7 @@ func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
 		storage.manifest.appendMu.Unlock()
 		select {
 		case <-storage.ctx.Done():
-			sstable.Close()
-			return
+			return nil
 		case storage.compactionQueue <- plan:
 		}
 
@@ -104,11 +151,10 @@ func (storage *Storage) FlushMemTable(memTable memtable.Memtable) {
 		storage.manifest.appendMu.Unlock()
 	}
 
-	sstable.Close()
-
 	storage.mu.Lock()
 	defer storage.mu.Unlock()
 	oldMtQ := *storage.mtQPtr.Load()
 	newMtQ := slices.DeleteFunc(slices.Clone(oldMtQ), func(m memtable.Memtable) bool { return m == memTable })
 	storage.mtQPtr.Store(&newMtQ)
+	return nil
 }

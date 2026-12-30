@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc64"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -25,8 +26,14 @@ const (
 	VERSION = uint16(1)
 )
 
+// writeFile is what writing an SST needs from a file.
+type writeFile interface {
+	io.WriteCloser
+	Sync() error
+}
+
 type SSTable struct {
-	sstFile       *os.File
+	sstFile       writeFile
 	bufWriter     *bufio.Writer
 	headerOffset  uint32
 	footerOffset  uint32
@@ -100,10 +107,24 @@ type FlushResult struct {
 	MaxLsn constants.LsnType
 }
 
-func OpenSSTable(fileNum uint64) *SSTable {
-	sstFile, err := os.OpenFile(path.Join(config.ShunyaConfigs.DataDir, fmt.Sprintf("%016d", fileNum)+".sst"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+func sstPath(fileNum uint64) string {
+	return path.Join(config.ShunyaConfigs.DataDir, fmt.Sprintf("%016d", fileNum)+".sst")
+}
+
+// Remove deletes the file of an SST that was never recorded in the manifest.
+func Remove(fileNum uint64) {
+	if err := os.Remove(sstPath(fileNum)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// harmless: unrecorded files are removed on the next start
+		slog.Error("couldn't delete unused sstable", "sstableNum", fileNum, "err", err)
+	}
+}
+
+// OpenSSTable creates a new SST. It fails if the file already exists, rather
+// than adding to it.
+func OpenSSTable(fileNum uint64) (*SSTable, error) {
+	sstFile, err := os.OpenFile(sstPath(fileNum), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
-		slog.Error("open new sstable file err", "err", err)
+		return nil, fmt.Errorf("create sst %d: %w", fileNum, err)
 	}
 	sstable := &SSTable{
 		sstFile:    sstFile,
@@ -111,7 +132,7 @@ func OpenSSTable(fileNum uint64) *SSTable {
 		SstFileNum: fileNum,
 	}
 
-	return sstable
+	return sstable, nil
 }
 
 func OpenSSTableRead(fileNum uint64) (*SSTableRead, error) {
@@ -134,7 +155,15 @@ func (sstable *SSTable) Close() {
 	sstable.sstFile.Close()
 }
 
-func (sstable *SSTable) FlushStream(it iterator.Iterator) {
+// Abort closes and deletes an SST that could not be completely written.
+func (sstable *SSTable) Abort() {
+	sstable.sstFile.Close()
+	Remove(sstable.SstFileNum)
+}
+
+// FlushStream adds the iterator's current entry. After an error the SST is
+// unusable and must be aborted.
+func (sstable *SSTable) FlushStream(it iterator.Iterator) error {
 	if sstable.currBlock == nil {
 		sstable.currBlock = &SSTBlock{
 			Entries: make([]SSTBlockEntry, 0),
@@ -167,7 +196,9 @@ func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 
 		sstable.currBlock.EntryCount = uint32(len(sstable.currBlock.Entries))
 		marshalledData := MarshalSSTDataBlock(sstable.currBlock)
-		sstable.bufWriter.Write(marshalledData)
+		if _, err := sstable.bufWriter.Write(marshalledData); err != nil {
+			return fmt.Errorf("write sst %d: %w", sstable.SstFileNum, err)
+		}
 
 		if sstable.sstIndex == nil {
 			sstable.sstIndex = &SSTIndex{
@@ -191,14 +222,19 @@ func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 	}
 
 	sstable.MaxKey = it.Key().Key
+	return nil
 }
 
-func (sstable *SSTable) FinishFlush() {
+// FinishFlush writes the index and footer and syncs the file. The SST is
+// complete and durable only if it returns nil.
+func (sstable *SSTable) FinishFlush() error {
 	if sstable.currBlockSize > 0 {
 		sstable.currBlock.EntryCount = uint32(len(sstable.currBlock.Entries))
 
 		marshalledData := MarshalSSTDataBlock(sstable.currBlock)
-		sstable.bufWriter.Write(marshalledData)
+		if _, err := sstable.bufWriter.Write(marshalledData); err != nil {
+			return fmt.Errorf("write sst %d: %w", sstable.SstFileNum, err)
+		}
 
 		indexEntry := SSTIndexEntry{
 			BlockLen:    sstable.currBlock.BlockLen,
@@ -219,7 +255,9 @@ func (sstable *SSTable) FinishFlush() {
 
 	sstable.MinKey = sstable.sstIndex.IndexEntries[0].Key
 	marshalledIndexData := MarshalSSTIndex(sstable.sstIndex)
-	sstable.bufWriter.Write(marshalledIndexData)
+	if _, err := sstable.bufWriter.Write(marshalledIndexData); err != nil {
+		return fmt.Errorf("write sst %d: %w", sstable.SstFileNum, err)
+	}
 
 	sstFooter := &SSTFooter{
 		indexOffset: sstable.CurrOffset,
@@ -229,9 +267,16 @@ func (sstable *SSTable) FinishFlush() {
 	marshalledFooterData := MarshalSSTFooter(sstFooter)
 	sstable.SstSize = sstable.CurrOffset + uint64(sstable.sstIndex.IndexSize) + FOOTER_SIZE_BYTES
 
-	sstable.bufWriter.Write(marshalledFooterData)
-	sstable.bufWriter.Flush()
-	sstable.sstFile.Sync()
+	if _, err := sstable.bufWriter.Write(marshalledFooterData); err != nil {
+		return fmt.Errorf("write sst %d: %w", sstable.SstFileNum, err)
+	}
+	if err := sstable.bufWriter.Flush(); err != nil {
+		return fmt.Errorf("write sst %d: %w", sstable.SstFileNum, err)
+	}
+	if err := sstable.sstFile.Sync(); err != nil {
+		return fmt.Errorf("sync sst %d: %w", sstable.SstFileNum, err)
+	}
+	return nil
 }
 
 func compareInternalKey(key []byte, lsn constants.LsnType, targetKey []byte, targetLsn constants.LsnType) int {

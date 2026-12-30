@@ -42,10 +42,25 @@ const (
 
 var manifestCrc64Table = crc64.MakeTable(crc64.ISO)
 
+// errManifestBroken means a failed append may have left bytes in the manifest
+// that could not be removed. Nothing more is appended until a restart, and SSTs
+// the failed record names must be kept in case the record survived.
+var errManifestBroken = errors.New("manifest unusable after failed append")
+
+// logFile is what the manifest needs from its file.
+type logFile interface {
+	io.ReadWriteSeeker
+	io.Closer
+	Sync() error
+	Stat() (os.FileInfo, error)
+	Truncate(size int64) error
+}
+
 type Manifest struct {
 	appendMu       sync.Mutex
 	versionMu      sync.Mutex
-	manifestFile   *os.File
+	manifestFile   logFile
+	broken         error // set once; guarded by appendMu
 	bufWriter      *bufio.Writer
 	fileNum        uint64
 	size           int
@@ -155,8 +170,8 @@ func (manifest *Manifest) MarshalManifestEntry(manifestEntry *ManifestEntry) []b
 		offset += MANIFEST_LSN_SIZE
 	}
 
-	manifest.maxLsn = max(manifest.maxLsn, manifestEntry.maxLsn)
-	binary.LittleEndian.PutUint64(marshalled[offset:], uint64(manifest.maxLsn))
+	// manifest.maxLsn itself moves only once the entry is durable
+	binary.LittleEndian.PutUint64(marshalled[offset:], uint64(max(manifest.maxLsn, manifestEntry.maxLsn)))
 	offset += MANIFEST_MAX_LSN_SIZE
 	checksum := crc64.Checksum(marshalled[MANIFEST_ENTRY_BYTES_SIZE:offset], manifestCrc64Table)
 	binary.LittleEndian.PutUint64(marshalled[offset:], checksum)
@@ -224,12 +239,14 @@ func (manifest *Manifest) UnMarshalManifestEntry(marshalEntryBytes []byte) (mani
 func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
 	manifest.appendMu.Lock()
 	defer manifest.appendMu.Unlock()
-	manifestEntryBytes := manifest.MarshalManifestEntry(manifestEntry)
-	if _, err := manifest.bufWriter.Write(manifestEntryBytes); err != nil {
+	if manifest.broken != nil {
+		return manifest.broken
+	}
+	if err := manifest.writeDurably(manifest.MarshalManifestEntry(manifestEntry)); err != nil {
 		return err
 	}
-	manifest.bufWriter.Flush()
-	manifest.manifestFile.Sync()
+	// DeleteFlushedWalSegments trusts this, so it must never run ahead of disk
+	manifest.maxLsn = max(manifest.maxLsn, manifestEntry.maxLsn)
 
 	oldLevels := manifest.currentVersion.Levels
 	newLevels := make([][]sstable.SSTableMeta, len(oldLevels))
@@ -276,6 +293,40 @@ func (manifest *Manifest) AppendToManifest(manifestEntry *ManifestEntry) error {
 	manifest.versionMu.Unlock()
 
 	return nil
+}
+
+// writeDurably appends record and syncs it. On failure the file is cut back to
+// its previous length, so that a later record does not follow a partial one.
+// The caller holds appendMu.
+func (manifest *Manifest) writeDurably(record []byte) error {
+	info, err := manifest.manifestFile.Stat()
+	if err != nil {
+		return fmt.Errorf("stat manifest: %w", err)
+	}
+
+	_, err = manifest.bufWriter.Write(record)
+	if err == nil {
+		err = manifest.bufWriter.Flush()
+	}
+	if err == nil {
+		err = manifest.manifestFile.Sync()
+	}
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("append to manifest: %w", err)
+
+	// drops buffered bytes and clears the writer's sticky error
+	manifest.bufWriter.Reset(manifest.manifestFile)
+	rollbackErr := manifest.manifestFile.Truncate(info.Size())
+	if rollbackErr == nil {
+		rollbackErr = manifest.manifestFile.Sync()
+	}
+	if rollbackErr != nil {
+		manifest.broken = fmt.Errorf("%w: %w (rollback: %w)", errManifestBroken, err, rollbackErr)
+		return manifest.broken
+	}
+	return err
 }
 
 func (manifest *Manifest) ReplayManifestFile() (*Version, constants.LsnType, error) {
@@ -337,7 +388,7 @@ func (manifest *Manifest) ReplayManifestFile() (*Version, constants.LsnType, err
 	}, maxLsn, nil
 }
 
-func (manifest *Manifest) ReadNextManifestEntry(manifestFile *os.File) (*ManifestEntry, error) {
+func (manifest *Manifest) ReadNextManifestEntry(manifestFile io.Reader) (*ManifestEntry, error) {
 	readBuff := make([]byte, MANIFEST_ENTRY_BYTES_SIZE)
 	_, err := io.ReadFull(manifestFile, readBuff)
 	if err != nil {

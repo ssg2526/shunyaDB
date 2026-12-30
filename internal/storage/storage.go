@@ -29,6 +29,7 @@ type Storage struct {
 	delOldWalSegTicker    *time.Ticker
 	manifest              *Manifest
 	visibleLsn            atomic.Uint64
+	snapshots             snapshotTracker
 	writeCoordinator      *WriteCooridinator
 	cacheManager          *sstable.CacheManager
 	picker                CompactionPicker
@@ -136,7 +137,11 @@ func (storage *Storage) RestoreData() error {
 	}
 
 	// This is done to ensure in case last wal segments also gets deleted as it is flushed and no new writes come
-	lastLsn := max(storage.wal.LastLsn(), storage.manifest.maxLsn)
+	// replay can have queued flushes, which update the manifest
+	storage.manifest.appendMu.Lock()
+	flushedLsn := storage.manifest.maxLsn
+	storage.manifest.appendMu.Unlock()
+	lastLsn := max(storage.wal.LastLsn(), flushedLsn)
 	storage.wal.AdvanceLsnTo(lastLsn)
 	storage.visibleLsn.Store(uint64(lastLsn))
 	return nil
@@ -173,7 +178,8 @@ func (storage *Storage) addMemTable() memtable.Memtable {
 }
 
 func (storage *Storage) Get(key []byte) ([]byte, error) {
-	lsn := constants.LsnType(storage.visibleLsn.Load())
+	lsn := storage.acquireSnapshot()
+	defer storage.releaseSnapshot(lsn)
 	curMtQ := *storage.mtQPtr.Load()
 	for i := len(curMtQ) - 1; i >= 0; i-- {
 		data, lookupResult := curMtQ[i].Get(key, lsn)
@@ -217,7 +223,8 @@ func (storage *Storage) Get(key []byte) ([]byte, error) {
 }
 
 func (storage *Storage) Range(startKey []byte, endKey []byte, limit int) constants.RangeResponse {
-	lsnSnapshot := constants.LsnType(storage.visibleLsn.Load())
+	lsnSnapshot := storage.acquireSnapshot()
+	defer storage.releaseSnapshot(lsnSnapshot)
 
 	curMtQ := *storage.mtQPtr.Load()
 	manifestVersion := storage.manifest.AcquireRef()
