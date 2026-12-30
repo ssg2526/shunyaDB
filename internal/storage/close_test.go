@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/ssg2526/shunyaDB/config"
-	"github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 )
 
 // within fails the test if f does not return in d, instead of hanging the run.
@@ -155,13 +155,14 @@ func TestCloseDuringCompactionKeepsAcknowledgedWrites(t *testing.T) {
 	}
 
 	time.Sleep(300 * time.Millisecond) // keep flushes and compactions busy
-	s = reopen(t, s)
+	// a new variable: the writer goroutines still read s
+	s2 := reopen(t, s)
 	within(t, 10*time.Second, "writers after Close", wg.Wait)
 
 	missing := 0
 	var example string
 	for k, want := range acked {
-		if got := get(t, s, []byte(k)); !bytes.Equal(got, want) {
+		if got := get(t, s2, []byte(k)); !bytes.Equal(got, want) {
 			if missing == 0 {
 				example = k
 			}

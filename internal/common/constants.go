@@ -1,4 +1,4 @@
-package constants
+package common
 
 type EntryType uint8
 

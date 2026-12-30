@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"sync/atomic"
 
-	constants "github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 )
 
 type Node struct {

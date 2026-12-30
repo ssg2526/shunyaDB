@@ -3,7 +3,7 @@ package memtable
 import (
 	"time"
 
-	constants "github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/ds/skiplist"
 	"github.com/ssg2526/shunyaDB/internal/iterator"
 )

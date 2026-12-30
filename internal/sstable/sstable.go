@@ -17,7 +17,7 @@ import (
 
 	"github.com/maypok86/otter/v2"
 	"github.com/ssg2526/shunyaDB/config"
-	constants "github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/iterator"
 )
 
@@ -147,16 +147,21 @@ func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 		sstable.MaxKey = []byte(nil)
 	}
 
+	internalKey := it.Key()
+	value := it.Value()
+
 	sstBlockEntry := SSTBlockEntry{
-		internalKey: it.Key(),
-		value:       it.Value(),
+		internalKey: internalKey,
+		value:       value,
 	}
 
 	sstable.MinLsn = min(it.Key().Lsn, sstable.MinLsn)
 	sstable.MaxLsn = max(it.Key().Lsn, sstable.MaxLsn)
 
 	sstable.currBlock.Entries = append(sstable.currBlock.Entries, sstBlockEntry)
-	sstable.currBlockSize += KEY_VAL_LEN_SIZE + len(it.Key().Key) + LSN_SIZE + ENTRY_TYPE_SIZE + len(it.Value())
+	sstable.currBlockSize += constants.UvarintLen(uint64(len(internalKey.Key))) +
+		constants.UvarintLen(uint64(len(value))) +
+		len(internalKey.Key) + LSN_SIZE + ENTRY_TYPE_SIZE + len(value)
 
 	if sstable.currBlockSize >= SSTABLE_BLOCK_SIZE_BYTES {
 
@@ -311,7 +316,7 @@ func (sstableRead *SSTableRead) LoadBlock(sstFile *os.File, blockOffset uint32, 
 		return nil, fmt.Errorf("sst %d: block at offset %d checksum mismatch", sstableRead.SstFileNum, blockOffset)
 	}
 
-	return UnMarshalSSTableBlock(blockBytes), nil
+	return UnMarshalSSTableBlock(blockBytes)
 }
 
 func (sstableRead *SSTableRead) LoadIndex(sstFile *os.File) (*SSTIndex, error) {
@@ -361,9 +366,7 @@ func (sstableRead *SSTableRead) readIndex(sstFile *os.File, sstFooter *SSTFooter
 		//log
 		return nil, err
 	}
-	sstIndex := UnMarshalSSTIndex(indexBytes)
-
-	return sstIndex, nil
+	return UnMarshalSSTIndex(indexBytes)
 }
 
 func (sstableRead *SSTableRead) TryAcquire() bool {

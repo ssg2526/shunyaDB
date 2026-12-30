@@ -2,9 +2,10 @@ package sstable
 
 import (
 	"encoding/binary"
+	"errors"
 	"hash/crc64"
 
-	constants "github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 )
 
 var crc64Table = crc64.MakeTable(crc64.ISO)
@@ -12,8 +13,8 @@ var crc64Table = crc64.MakeTable(crc64.ISO)
 const (
 	SSTABLE_BLOCK_SIZE_BYTES = 4096
 	LSN_SIZE                 = 8
-	KEY_LEN_SIZE             = 8
-	VAL_LEN_SIZE             = 8
+	KEY_LEN_SIZE             = binary.MaxVarintLen64
+	VAL_LEN_SIZE             = binary.MaxVarintLen64
 	ENTRY_TYPE_SIZE          = 1
 	KEY_VAL_LEN_SIZE         = KEY_LEN_SIZE + VAL_LEN_SIZE
 	ENTRY_COUNT_SIZE         = 4
@@ -21,8 +22,8 @@ const (
 	BLOCK_TRAILER_SIZE       = ENTRY_COUNT_SIZE + CHECKSUM_SIZE
 	FOOTER_SIZE_BYTES        = 22
 
-	INDEX_BLOCK_LEN_SIZE    = 4
-	INDEX_BLOCK_OFFSET_SIZE = 4
+	INDEX_BLOCK_LEN_SIZE    = binary.MaxVarintLen32
+	INDEX_BLOCK_OFFSET_SIZE = binary.MaxVarintLen32
 
 	FOOTER_INDEX_OFFSET_SIZE = 8
 	FOOTER_INDEX_LEN_SIZE    = 4
@@ -33,6 +34,7 @@ const (
 func MarshalSSTDataBlock(sstableBlock *SSTBlock) []byte {
 	dataSize := 0
 	for _, entry := range sstableBlock.Entries {
+
 		dataSize += KEY_VAL_LEN_SIZE + len(entry.internalKey.Key) + LSN_SIZE + ENTRY_TYPE_SIZE + len(entry.value)
 	}
 
@@ -46,11 +48,11 @@ func MarshalSSTDataBlock(sstableBlock *SSTBlock) []byte {
 		key := entry.internalKey.Key
 		value := entry.value
 
-		binary.LittleEndian.PutUint64(marshalled[offset:], uint64(len(key)))
-		offset += KEY_LEN_SIZE
+		keyLenBytesWritten := binary.PutUvarint(marshalled[offset:], uint64(len(key)))
+		offset += keyLenBytesWritten
 
-		binary.LittleEndian.PutUint64(marshalled[offset:], uint64(len(value)))
-		offset += VAL_LEN_SIZE
+		valLenBytesWritten := binary.PutUvarint(marshalled[offset:], uint64(len(value)))
+		offset += valLenBytesWritten
 
 		copy(marshalled[offset:], key)
 		offset += len(key)
@@ -70,15 +72,16 @@ func MarshalSSTDataBlock(sstableBlock *SSTBlock) []byte {
 
 	checksum := crc64.Checksum(marshalled[:offset], crc64Table)
 	binary.LittleEndian.PutUint64(marshalled[offset:], checksum)
+	offset += CHECKSUM_SIZE
 
-	sstableBlock.BlockLen = uint32(totalSize)
+	sstableBlock.BlockLen = uint32(offset)
 	sstableBlock.EntryCount = entryCount
 	sstableBlock.Checksum = checksum
 
-	return marshalled
+	return marshalled[:offset]
 }
 
-func UnMarshalSSTableBlock(sstableBlockBytes []byte) *SSTBlock {
+func UnMarshalSSTableBlock(sstableBlockBytes []byte) (*SSTBlock, error) {
 	blockLen := len(sstableBlockBytes)
 
 	trailerStart := blockLen - BLOCK_TRAILER_SIZE
@@ -90,10 +93,19 @@ func UnMarshalSSTableBlock(sstableBlockBytes []byte) *SSTBlock {
 	offset := uint64(0)
 	for i := uint32(0); i < sstBlockEntryCount; i++ {
 
-		keyLen := binary.LittleEndian.Uint64(sstableBlockBytes[offset : offset+KEY_LEN_SIZE])
-		valLen := binary.LittleEndian.Uint64(sstableBlockBytes[offset+KEY_LEN_SIZE : offset+KEY_VAL_LEN_SIZE])
+		keyLen, nBytesRedK := binary.Uvarint(sstableBlockBytes[offset:])
+		if nBytesRedK <= 0 {
+			return &SSTBlock{}, errors.New("key len read failure for sst block unmarshal")
+		}
+		offset += uint64(nBytesRedK)
 
-		keyStart := offset + KEY_VAL_LEN_SIZE
+		valLen, nBytesRedV := binary.Uvarint(sstableBlockBytes[offset:])
+		if nBytesRedV <= 0 {
+			return &SSTBlock{}, errors.New("val len read failure for sst block unmarshal")
+		}
+		offset += uint64(nBytesRedV)
+
+		keyStart := offset
 		key := sstableBlockBytes[keyStart : keyStart+keyLen]
 
 		lsnStart := keyStart + keyLen
@@ -122,7 +134,7 @@ func UnMarshalSSTableBlock(sstableBlockBytes []byte) *SSTBlock {
 		EntryCount: sstBlockEntryCount,
 		Entries:    sstBlockEntries,
 		Checksum:   sstBlockChecksum,
-	}
+	}, nil
 }
 
 func MarshalSSTIndex(sstIndex *SSTIndex) []byte {
@@ -138,14 +150,14 @@ func MarshalSSTIndex(sstIndex *SSTIndex) []byte {
 
 	offset := 0
 	for _, entry := range sstIndex.IndexEntries {
-		binary.LittleEndian.PutUint32(marshalled[offset:], entry.BlockLen)
-		offset += INDEX_BLOCK_LEN_SIZE
+		blocklenBytesWritten := binary.PutUvarint(marshalled[offset:], uint64(entry.BlockLen))
+		offset += blocklenBytesWritten
 
-		binary.LittleEndian.PutUint32(marshalled[offset:], entry.BlockOffset)
-		offset += INDEX_BLOCK_OFFSET_SIZE
+		blockOffsetBytesWritten := binary.PutUvarint(marshalled[offset:], uint64(entry.BlockOffset))
+		offset += blockOffsetBytesWritten
 
-		binary.LittleEndian.PutUint64(marshalled[offset:], uint64(len(entry.Key)))
-		offset += KEY_LEN_SIZE
+		keyLen := binary.PutUvarint(marshalled[offset:], uint64(len(entry.Key)))
+		offset += keyLen
 
 		copy(marshalled[offset:], entry.Key)
 		offset += len(entry.Key)
@@ -159,14 +171,15 @@ func MarshalSSTIndex(sstIndex *SSTIndex) []byte {
 
 	checksum := crc64.Checksum(marshalled[:offset], crc64Table)
 	binary.LittleEndian.PutUint64(marshalled[offset:], checksum)
+	offset += CHECKSUM_SIZE
 
-	sstIndex.IndexSize = uint32(totalSize)
+	sstIndex.IndexSize = uint32(offset)
 	sstIndex.Checksum = checksum
 
-	return marshalled
+	return marshalled[:offset]
 }
 
-func UnMarshalSSTIndex(sstIndexBytes []byte) *SSTIndex {
+func UnMarshalSSTIndex(sstIndexBytes []byte) (*SSTIndex, error) {
 	indexSize := len(sstIndexBytes)
 
 	trailerStart := indexSize - BLOCK_TRAILER_SIZE
@@ -177,21 +190,33 @@ func UnMarshalSSTIndex(sstIndexBytes []byte) *SSTIndex {
 
 	offset := uint64(0)
 	for i := uint32(0); i < entryCount; i++ {
-		blockLen := binary.LittleEndian.Uint32(sstIndexBytes[offset : offset+INDEX_BLOCK_LEN_SIZE])
-		blockOffset := binary.LittleEndian.Uint32(sstIndexBytes[offset+INDEX_BLOCK_LEN_SIZE : offset+INDEX_BLOCK_LEN_SIZE+INDEX_BLOCK_OFFSET_SIZE])
+		blockLen, nBytesRed := binary.Uvarint(sstIndexBytes[offset:])
+		if nBytesRed <= 0 {
+			return &SSTIndex{}, errors.New("block len read failure for sst index unmarshal")
+		}
 
-		keyLenStart := offset + INDEX_BLOCK_LEN_SIZE + INDEX_BLOCK_OFFSET_SIZE
-		keyLen := binary.LittleEndian.Uint64(sstIndexBytes[keyLenStart : keyLenStart+KEY_LEN_SIZE])
+		offset += uint64(nBytesRed)
+		blockOffset, nBytesRed := binary.Uvarint(sstIndexBytes[offset:])
+		if nBytesRed <= 0 {
+			return &SSTIndex{}, errors.New("block offset read failure for sst index unmarshal")
+		}
+		offset += uint64(nBytesRed)
 
-		keyStart := keyLenStart + KEY_LEN_SIZE
+		keyLenStart := offset
+		keyLen, nBytesRed := binary.Uvarint(sstIndexBytes[keyLenStart:])
+		if nBytesRed <= 0 {
+			return &SSTIndex{}, errors.New("key len read failure for sst index unmarshal")
+		}
+
+		keyStart := keyLenStart + uint64(nBytesRed)
 		key := sstIndexBytes[keyStart : keyStart+keyLen]
 
 		lsnStart := keyStart + keyLen
 		lsn := binary.LittleEndian.Uint64(sstIndexBytes[lsnStart : lsnStart+LSN_SIZE])
 
 		indexEntries = append(indexEntries, SSTIndexEntry{
-			BlockLen:    blockLen,
-			BlockOffset: blockOffset,
+			BlockLen:    uint32(blockLen),
+			BlockOffset: uint32(blockOffset),
 			Key:         key,
 			Lsn:         constants.LsnType(lsn),
 		})
@@ -203,7 +228,7 @@ func UnMarshalSSTIndex(sstIndexBytes []byte) *SSTIndex {
 		IndexEntries: indexEntries,
 		IndexSize:    uint32(indexSize),
 		Checksum:     checksum,
-	}
+	}, nil
 }
 
 func MarshalSSTFooter(sstFooter *SSTFooter) []byte {

@@ -1,9 +1,7 @@
 // iterator for scanning the keys in paginated way
 package iterator
 
-import (
-	"github.com/ssg2526/shunyaDB/internal/constants"
-)
+import constants "github.com/ssg2526/shunyaDB/internal/common"
 
 type Iterator interface {
 	SeekGE(key []byte, lsn constants.LsnType)

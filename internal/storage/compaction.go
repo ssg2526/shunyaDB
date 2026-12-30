@@ -10,8 +10,8 @@ import (
 	"slices"
 	"sync/atomic"
 
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/compaction"
-	constants "github.com/ssg2526/shunyaDB/internal/constants"
 	"github.com/ssg2526/shunyaDB/internal/iterator"
 	"github.com/ssg2526/shunyaDB/internal/sstable"
 )

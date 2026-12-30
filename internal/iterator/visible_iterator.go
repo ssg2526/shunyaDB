@@ -3,7 +3,7 @@ package iterator
 import (
 	"bytes"
 
-	"github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 )
 
 type VisibleIterator struct {

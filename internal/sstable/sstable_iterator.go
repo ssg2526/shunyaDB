@@ -7,7 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/maypok86/otter/v2"
-	constants "github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/iterator"
 )
 

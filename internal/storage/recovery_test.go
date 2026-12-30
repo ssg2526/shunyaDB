@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/ssg2526/shunyaDB/config"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/compaction"
-	"github.com/ssg2526/shunyaDB/internal/constants"
 )
 
 // WAL replay starts after the LSN the manifest says is already in SSTs, so that

@@ -10,7 +10,7 @@ import (
 	"strconv"
 
 	"github.com/ssg2526/shunyaDB/config"
-	constants "github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 	"github.com/ssg2526/shunyaDB/internal/storage"
 )
 

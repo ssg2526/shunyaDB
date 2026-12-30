@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/ssg2526/shunyaDB/internal/constants"
+	constants "github.com/ssg2526/shunyaDB/internal/common"
 )
 
 // expectedRange returns model values for keys in [start, end), in key order.
