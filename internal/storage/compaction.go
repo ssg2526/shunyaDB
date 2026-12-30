@@ -24,32 +24,46 @@ func (storage *Storage) StartCompactionCleanerWorker() {
 	for {
 		select {
 		case <-storage.compactionCleanTicker.C:
-			storage.manifest.appendMu.Lock()
-			manPtr := storage.manifest.versionHead.Next
-			tmpHead := storage.manifest.versionHead
-			currVersion := storage.manifest.currentVersion
-			storage.manifest.appendMu.Unlock()
-			for manPtr != currVersion && manPtr.refCounter.Load() == 0 {
-				for _, staleSstNum := range manPtr.staleSstFileList {
-					err := os.Remove(path.Join(storage.dataDir, fmt.Sprintf("%016d", staleSstNum)+".sst"))
-					if err != nil {
-						slog.Error("couldn't delete sstable ", "sstableNum", staleSstNum, "err", err)
-						tmpHead.Next = manPtr
-						tmpHead = manPtr
-					}
-				}
-				manPtr = manPtr.Next
-			}
-			if tmpHead != storage.manifest.versionHead {
-				storage.manifest.versionHead.Next = tmpHead
-			} else {
-				storage.manifest.versionHead.Next = manPtr
-			}
+			storage.cleanStaleVersions()
 
 		case <-storage.ctx.Done():
 			return
 		}
 	}
+}
+
+// cleanStaleVersions deletes the files that superseded versions made obsolete,
+// oldest first, stopping at the first version a reader still holds: older
+// versions' stale files may still be listed by that one. A version stays in the
+// list, to be retried on the next tick, until all its files are gone.
+func (storage *Storage) cleanStaleVersions() {
+	storage.manifest.appendMu.Lock()
+	prev := storage.manifest.versionHead
+	currVersion := storage.manifest.currentVersion
+	storage.manifest.appendMu.Unlock()
+
+	// every version before currVersion is immutable to everyone but the cleaner
+	for version := prev.Next; version != currVersion && version.refCounter.Load() == 0; version = version.Next {
+		version.staleSstFileList = storage.removeSstFiles(version.staleSstFileList)
+		if len(version.staleSstFileList) == 0 {
+			prev.Next = version.Next
+		} else {
+			prev = version
+		}
+	}
+}
+
+// removeSstFiles deletes the given SSTs and returns those that are still there.
+func (storage *Storage) removeSstFiles(fileNums []uint64) []uint64 {
+	var failed []uint64
+	for _, fileNum := range fileNums {
+		err := os.Remove(path.Join(storage.dataDir, fmt.Sprintf("%016d", fileNum)+".sst"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Error("couldn't delete sstable ", "sstableNum", fileNum, "err", err)
+			failed = append(failed, fileNum)
+		}
+	}
+	return failed
 }
 
 func (storage *Storage) StartCompactionLoop() {
