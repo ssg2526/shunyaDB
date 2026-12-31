@@ -73,7 +73,12 @@ func (it *SSTableIterator) SeekGE(key []byte, lsn constants.LsnType) {
 
 	if it.mode == constants.Range {
 		blockPos, ok := sstBlock.SearchForRange(key, lsn)
-		if !ok && it.indexEntryPos+1 < int32(len(it.sstIndex.IndexEntries)) {
+		if !ok {
+			// everything in this block sorts before (key, lsn). If it is the last
+			// block, the file has nothing to return and the iterator stays invalid.
+			if it.indexEntryPos+1 >= int32(len(it.sstIndex.IndexEntries)) {
+				return
+			}
 			it.indexEntryPos += 1
 			if sstBlock, err = it.loadBlockAt(it.indexEntryPos); err != nil {
 				it.err = err
