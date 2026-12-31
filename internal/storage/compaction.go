@@ -62,15 +62,26 @@ func (storage *Storage) StartCompactionLoop() {
 			compactionQPostRm := slices.DeleteFunc(slices.Clone(compactionQ), func(p *compaction.Plan) bool { return p == compactionPlan })
 			NewPlan := storage.picker.Pick(storage.manifest.currentVersion.Levels, compactionQ)
 
+		retrigger:
 			for NewPlan != nil && storage.ValidatePlan(NewPlan) {
-				newCompactionQ := append(slices.Clone(compactionQPostRm), NewPlan)
-				storage.compactionQPtr.Store(&newCompactionQ)
-				storage.manifest.appendMu.Unlock()
-				storage.RunCompaction(NewPlan)
-				storage.manifest.appendMu.Lock()
-				compactionQ = *storage.compactionQPtr.Load()
-				compactionQPostRm = slices.DeleteFunc(slices.Clone(compactionQ), func(p *compaction.Plan) bool { return p == NewPlan })
-				NewPlan = storage.picker.Pick(storage.manifest.currentVersion.Levels, compactionQ)
+				select {
+				case <-storage.ctx.Done():
+					storage.manifest.appendMu.Unlock()
+					return
+				default:
+					newCompactionQ := append(slices.Clone(compactionQPostRm), NewPlan)
+					storage.compactionQPtr.Store(&newCompactionQ)
+					storage.manifest.appendMu.Unlock()
+					if err := storage.RunCompaction(NewPlan); err != nil {
+						slog.Error("error during compaction", "err", err)
+						storage.manifest.appendMu.Lock()
+						break retrigger
+					}
+					storage.manifest.appendMu.Lock()
+					compactionQ = *storage.compactionQPtr.Load()
+					compactionQPostRm = slices.DeleteFunc(slices.Clone(compactionQ), func(p *compaction.Plan) bool { return p == NewPlan })
+					NewPlan = storage.picker.Pick(storage.manifest.currentVersion.Levels, compactionQ)
+				}
 			}
 			storage.compactionQPtr.Store(&compactionQPostRm)
 			storage.manifest.appendMu.Unlock()
@@ -108,11 +119,11 @@ func (storage *Storage) ValidatePlan(plan *compaction.Plan) bool {
 	return true
 }
 
-func (storage *Storage) RunCompaction(plan *compaction.Plan) {
+func (storage *Storage) RunCompaction(plan *compaction.Plan) error {
 	sstIterators := make([]iterator.Iterator, 0)
 	mergedFiles := append(plan.InputFileNums, plan.OutputFileNums...)
 	for _, fileNum := range mergedFiles {
-		it := sstable.NewIterator(storage.ctx, fileNum, storage.cacheManager, constants.Range)
+		it := sstable.NewCompactionIterator(storage.ctx, fileNum)
 		sstIterators = append(sstIterators, it)
 	}
 	mIt := iterator.NewMergeIterator(sstIterators)
@@ -124,8 +135,9 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 	prev := constants.InternalKey{Key: nil}
 
 	if mIt.Error() != nil {
+		err := mIt.Error()
 		mIt.Close()
-		return
+		return err
 	}
 
 	var sst *sstable.SSTable
@@ -155,8 +167,9 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 	}
 
 	if mIt.Error() != nil {
+		err := mIt.Error()
 		mIt.Close()
-		return
+		return err
 	}
 	mIt.Close()
 
@@ -174,6 +187,7 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) {
 	}
 
 	storage.manifest.AppendToManifest(manifestEntry)
+	return nil
 }
 
 func appendPutOpToManifestEntry(sst *sstable.SSTable, targetLvl int, manifestEntry *ManifestEntry) {
