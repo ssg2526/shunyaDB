@@ -217,7 +217,8 @@ func (sstable *SSTable) FinishFlush() {
 		sstable.sstIndex.IndexEntries = append(sstable.sstIndex.IndexEntries, indexEntry)
 	}
 
-	sstable.MinKey = sstable.sstIndex.IndexEntries[0].Key
+	sstable.MinKey = bytes.Clone(sstable.sstIndex.IndexEntries[0].Key)
+	sstable.MaxKey = bytes.Clone(sstable.MaxKey)
 	marshalledIndexData := MarshalSSTIndex(sstable.sstIndex)
 	sstable.bufWriter.Write(marshalledIndexData)
 
@@ -317,6 +318,56 @@ func (sstableRead *SSTableRead) LoadBlock(sstFile *os.File, blockOffset uint32, 
 	}
 
 	return UnMarshalSSTableBlock(blockBytes)
+}
+
+// for compaction this is used for single fetch and will use page caches from OS better.
+func (sstableRead *SSTableRead) LoadBlockBatch(sstFile *os.File, indexEntries []SSTIndexEntry) ([]*SSTBlock, error) {
+	if len(indexEntries) == 0 {
+		return nil, nil
+	}
+
+	firstEntry := indexEntries[0]
+	lastEntry := indexEntries[len(indexEntries)-1]
+	batchStart := firstEntry.BlockOffset
+	batchEnd := lastEntry.BlockOffset + lastEntry.BlockLen
+	if batchEnd < batchStart {
+		return nil, fmt.Errorf("sst %d: last block at offset %d is before the first at %d", sstableRead.SstFileNum, lastEntry.BlockOffset, batchStart)
+	}
+
+	blocksBytes := make([]byte, batchEnd-batchStart)
+	if _, err := sstFile.ReadAt(blocksBytes, int64(batchStart)); err != nil {
+		return nil, err
+	}
+
+	sstBlocks := make([]*SSTBlock, 0, len(indexEntries))
+	expectedOffset := batchStart
+	for _, indexEntry := range indexEntries {
+		if indexEntry.BlockOffset != expectedOffset {
+			return nil, fmt.Errorf("sst %d: block at offset %d doesn't follow the previous block (expected offset %d)", sstableRead.SstFileNum, indexEntry.BlockOffset, expectedOffset)
+		}
+		if indexEntry.BlockLen < BLOCK_TRAILER_SIZE {
+			return nil, fmt.Errorf("sst %d: block at offset %d is too small (%d bytes)", sstableRead.SstFileNum, indexEntry.BlockOffset, indexEntry.BlockLen)
+		}
+
+		blockStart := indexEntry.BlockOffset - batchStart
+		blockBytes := blocksBytes[blockStart : blockStart+indexEntry.BlockLen]
+
+		checksumStart := indexEntry.BlockLen - CHECKSUM_SIZE
+		storedChecksum := binary.LittleEndian.Uint64(blockBytes[checksumStart:])
+		if crc64.Checksum(blockBytes[:checksumStart], crc64Table) != storedChecksum {
+			return nil, fmt.Errorf("sst %d: block at offset %d checksum mismatch", sstableRead.SstFileNum, indexEntry.BlockOffset)
+		}
+
+		sstBlock, err := UnMarshalSSTableBlock(blockBytes)
+		if err != nil {
+			return nil, err
+		}
+		sstBlocks = append(sstBlocks, sstBlock)
+
+		expectedOffset = indexEntry.BlockOffset + indexEntry.BlockLen
+	}
+
+	return sstBlocks, nil
 }
 
 func (sstableRead *SSTableRead) LoadIndex(sstFile *os.File) (*SSTIndex, error) {
