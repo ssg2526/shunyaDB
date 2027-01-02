@@ -70,7 +70,10 @@ func testEntries(n int, valueSize func(i int) int) []SSTBlockEntry {
 
 func writeTestSST(t *testing.T, fileNum uint64, entries []SSTBlockEntry) {
 	t.Helper()
-	sst := OpenSSTable(fileNum)
+	sst, err := OpenSSTable(fileNum)
+	if err != nil {
+		t.Fatal(err)
+	}
 	it := &sliceIterator{entries: entries}
 	for it.Valid() {
 		sst.FlushStream(it)
@@ -234,7 +237,10 @@ func TestCompactionIteratorSeekGEIsAnError(t *testing.T) {
 func TestFinishFlushCopiesMinAndMaxKey(t *testing.T) {
 	setTestConfig(t)
 	entries := testEntries(10, func(int) int { return 10 })
-	sst := OpenSSTable(1)
+	sst, err := OpenSSTable(1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	it := &sliceIterator{entries: entries}
 	for it.Valid() {
 		sst.FlushStream(it)

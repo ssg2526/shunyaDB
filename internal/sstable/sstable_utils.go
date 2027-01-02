@@ -11,7 +11,7 @@ import (
 var crc64Table = crc64.MakeTable(crc64.ISO)
 
 const (
-	SSTABLE_BLOCK_SIZE_BYTES = 4096
+	SSTABLE_BLOCK_SIZE_BYTES = 16384
 	LSN_SIZE                 = 8
 	KEY_LEN_SIZE             = binary.MaxVarintLen64
 	VAL_LEN_SIZE             = binary.MaxVarintLen64
@@ -19,8 +19,10 @@ const (
 	KEY_VAL_LEN_SIZE         = KEY_LEN_SIZE + VAL_LEN_SIZE
 	ENTRY_COUNT_SIZE         = 4
 	CHECKSUM_SIZE            = 8
-	BLOCK_TRAILER_SIZE       = ENTRY_COUNT_SIZE + CHECKSUM_SIZE
-	FOOTER_SIZE_BYTES        = 22
+	COMPRESSIION_TYPE_SIZE   = 1
+	BLOCK_TRAILER_SIZE       = COMPRESSIION_TYPE_SIZE + ENTRY_COUNT_SIZE + CHECKSUM_SIZE
+	INDEX_TRAILER_SIZE       = ENTRY_COUNT_SIZE + CHECKSUM_SIZE
+	INDEX_FOOTER_SIZE_BYTES  = 22
 
 	INDEX_BLOCK_LEN_SIZE    = binary.MaxVarintLen32
 	INDEX_BLOCK_OFFSET_SIZE = binary.MaxVarintLen32
@@ -31,7 +33,7 @@ const (
 	FOOTER_MAGIC_SIZE        = 8
 )
 
-func MarshalSSTDataBlock(sstableBlock *SSTBlock) []byte {
+func MarshalSSTDataBlock(sstableBlock *SSTBlock) ([]byte, uint32) {
 	dataSize := 0
 	for _, entry := range sstableBlock.Entries {
 
@@ -39,7 +41,7 @@ func MarshalSSTDataBlock(sstableBlock *SSTBlock) []byte {
 	}
 
 	entryCount := uint32(len(sstableBlock.Entries))
-	totalSize := dataSize + BLOCK_TRAILER_SIZE
+	totalSize := dataSize
 
 	marshalled := make([]byte, totalSize)
 
@@ -67,18 +69,7 @@ func MarshalSSTDataBlock(sstableBlock *SSTBlock) []byte {
 		offset += len(value)
 	}
 
-	binary.LittleEndian.PutUint32(marshalled[offset:], entryCount)
-	offset += ENTRY_COUNT_SIZE
-
-	checksum := crc64.Checksum(marshalled[:offset], crc64Table)
-	binary.LittleEndian.PutUint64(marshalled[offset:], checksum)
-	offset += CHECKSUM_SIZE
-
-	sstableBlock.BlockLen = uint32(offset)
-	sstableBlock.EntryCount = entryCount
-	sstableBlock.Checksum = checksum
-
-	return marshalled[:offset]
+	return marshalled[:offset], entryCount
 }
 
 func UnMarshalSSTableBlock(sstableBlockBytes []byte) (*SSTBlock, error) {
@@ -86,7 +77,7 @@ func UnMarshalSSTableBlock(sstableBlockBytes []byte) (*SSTBlock, error) {
 
 	trailerStart := blockLen - BLOCK_TRAILER_SIZE
 	sstBlockEntryCount := binary.LittleEndian.Uint32(sstableBlockBytes[trailerStart : trailerStart+ENTRY_COUNT_SIZE])
-	sstBlockChecksum := binary.LittleEndian.Uint64(sstableBlockBytes[trailerStart+ENTRY_COUNT_SIZE:])
+	sstBlockChecksum := binary.LittleEndian.Uint64(sstableBlockBytes[trailerStart+ENTRY_COUNT_SIZE+COMPRESSIION_TYPE_SIZE:])
 
 	sstBlockEntries := make([]SSTBlockEntry, 0, sstBlockEntryCount)
 
@@ -144,7 +135,7 @@ func MarshalSSTIndex(sstIndex *SSTIndex) []byte {
 	}
 
 	entryCount := uint32(len(sstIndex.IndexEntries))
-	totalSize := dataSize + BLOCK_TRAILER_SIZE
+	totalSize := dataSize + INDEX_TRAILER_SIZE
 
 	marshalled := make([]byte, totalSize)
 
@@ -182,7 +173,7 @@ func MarshalSSTIndex(sstIndex *SSTIndex) []byte {
 func UnMarshalSSTIndex(sstIndexBytes []byte) (*SSTIndex, error) {
 	indexSize := len(sstIndexBytes)
 
-	trailerStart := indexSize - BLOCK_TRAILER_SIZE
+	trailerStart := indexSize - INDEX_TRAILER_SIZE
 	entryCount := binary.LittleEndian.Uint32(sstIndexBytes[trailerStart : trailerStart+ENTRY_COUNT_SIZE])
 	checksum := binary.LittleEndian.Uint64(sstIndexBytes[trailerStart+ENTRY_COUNT_SIZE:])
 
@@ -232,7 +223,7 @@ func UnMarshalSSTIndex(sstIndexBytes []byte) (*SSTIndex, error) {
 }
 
 func MarshalSSTFooter(sstFooter *SSTFooter) []byte {
-	marshalled := make([]byte, FOOTER_SIZE_BYTES)
+	marshalled := make([]byte, INDEX_FOOTER_SIZE_BYTES)
 
 	offset := 0
 	binary.LittleEndian.PutUint64(marshalled[offset:offset+FOOTER_INDEX_OFFSET_SIZE], sstFooter.indexOffset)

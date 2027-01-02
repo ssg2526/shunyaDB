@@ -168,6 +168,7 @@ func (it *SSTableIterator) loadBlockAt(indexEntryPos int32) (*SSTBlock, error) {
 		sstFileNum:  it.sstFileNum,
 		blockOffset: indexEntry.BlockOffset,
 		blockLen:    indexEntry.BlockLen,
+		originalLen: indexEntry.OriginalLen,
 	}
 
 	return it.cacheManager.BlockCache.Get(it.ctx, blockCacheKey,
@@ -224,7 +225,7 @@ func (it *SSTableIterator) sstBlockLoader(ctx context.Context, blockCacheKey Blo
 		return nil, err
 	}
 
-	return it.sstRead.LoadBlock(it.sstRead.SstFile, blockCacheKey.blockOffset, blockCacheKey.blockLen)
+	return it.sstRead.LoadBlock(it.sstRead.SstFile, blockCacheKey.blockOffset, blockCacheKey.blockLen, blockCacheKey.originalLen)
 }
 
 func (it *SSTableIterator) sstIndexLoader(ctx context.Context, sstFileNum uint64) (*SSTIndex, error) {
