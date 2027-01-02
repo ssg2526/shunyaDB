@@ -265,12 +265,18 @@ func TestCompactionSplitsIntoOrderedFiles(t *testing.T) {
 	var lsn constants.LsnType
 	model := map[string][]byte{}
 
+	// random values, so that compression can't shrink the output below TargetFileSize
+	r := rand.New(rand.NewPCG(1, 2))
 	var inputs []uint64
 	for round := range 3 {
 		var entries []kv
 		for i := range 400 {
 			k := fmt.Sprintf("key-%05d", (i*7+round*13)%600)
-			v := fmt.Sprintf("r%d-%s", round, bytes.Repeat([]byte("v"), 100))
+			random := make([]byte, 150)
+			for j := range random {
+				random[j] = byte(r.Uint32())
+			}
+			v := fmt.Sprintf("r%d-%s", round, random)
 			entries = append(entries, kv{key: k, val: v})
 			model[k] = []byte(v)
 		}

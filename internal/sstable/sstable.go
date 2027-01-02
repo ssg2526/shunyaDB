@@ -26,21 +26,22 @@ const (
 )
 
 type SSTable struct {
-	sstFile       *os.File
-	bufWriter     *bufio.Writer
-	headerOffset  uint32
-	footerOffset  uint32
-	dataOffset    uint32
-	SstFileNum    uint64
-	sstIndex      *SSTIndex
-	currBlock     *SSTBlock
-	currBlockSize int
-	CurrOffset    uint64
-	MinKey        []byte
-	MaxKey        []byte
-	MinLsn        constants.LsnType
-	MaxLsn        constants.LsnType
-	SstSize       uint64
+	sstFile        *os.File
+	bufWriter      *bufio.Writer
+	compressedBuff []byte
+	headerOffset   uint32
+	footerOffset   uint32
+	dataOffset     uint32
+	SstFileNum     uint64
+	sstIndex       *SSTIndex
+	currBlock      *SSTBlock
+	currBlockSize  int
+	CurrOffset     uint64
+	MinKey         []byte
+	MaxKey         []byte
+	MinLsn         constants.LsnType
+	MaxLsn         constants.LsnType
+	SstSize        uint64
 }
 
 type SSTableMeta struct {
@@ -62,10 +63,11 @@ type SSTableRead struct {
 }
 
 type SSTBlock struct {
-	BlockLen   uint32
-	EntryCount uint32
-	Entries    []SSTBlockEntry
-	Checksum   uint64
+	BlockLen        uint32
+	EntryCount      uint32
+	compressionType constants.CompressionType
+	Entries         []SSTBlockEntry
+	Checksum        uint64
 }
 
 type SSTBlockEntry struct {
@@ -88,6 +90,7 @@ type SSTIndex struct {
 
 type SSTIndexEntry struct {
 	BlockLen    uint32
+	OriginalLen uint32
 	BlockOffset uint32
 	Key         []byte            // composite key: user key of the block's first entry
 	Lsn         constants.LsnType // lsn of the block's first entry, for the same reason
@@ -100,18 +103,19 @@ type FlushResult struct {
 	MaxLsn constants.LsnType
 }
 
-func OpenSSTable(fileNum uint64) *SSTable {
+func OpenSSTable(fileNum uint64) (*SSTable, error) {
 	sstFile, err := os.OpenFile(path.Join(config.ShunyaConfigs.DataDir, fmt.Sprintf("%016d", fileNum)+".sst"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		slog.Error("open new sstable file err", "err", err)
 	}
 	sstable := &SSTable{
-		sstFile:    sstFile,
-		bufWriter:  bufio.NewWriterSize(sstFile, config.ShunyaConfigs.SSTWriteBufferSize),
-		SstFileNum: fileNum,
+		sstFile:        sstFile,
+		bufWriter:      bufio.NewWriterSize(sstFile, config.ShunyaConfigs.SSTWriteBufferSize),
+		compressedBuff: make([]byte, 0, SSTABLE_BLOCK_SIZE_BYTES),
+		SstFileNum:     fileNum,
 	}
 
-	return sstable
+	return sstable, nil
 }
 
 func OpenSSTableRead(fileNum uint64) (*SSTableRead, error) {
@@ -166,8 +170,15 @@ func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 	if sstable.currBlockSize >= SSTABLE_BLOCK_SIZE_BYTES {
 
 		sstable.currBlock.EntryCount = uint32(len(sstable.currBlock.Entries))
-		marshalledData := MarshalSSTDataBlock(sstable.currBlock)
-		sstable.bufWriter.Write(marshalledData)
+		marshalledData, entryCount := MarshalSSTDataBlock(sstable.currBlock)
+		sstable.currBlock.EntryCount = entryCount
+
+		finalBytesToWrite := sstable.encodeAndUpdateBlockData(marshalledData)
+		bytesWritten, err := sstable.bufWriter.Write(finalBytesToWrite)
+		if err != nil {
+			//log
+			return
+		}
 
 		if sstable.sstIndex == nil {
 			sstable.sstIndex = &SSTIndex{
@@ -176,14 +187,15 @@ func (sstable *SSTable) FlushStream(it iterator.Iterator) {
 		}
 
 		indexEntry := SSTIndexEntry{
-			BlockLen:    sstable.currBlock.BlockLen,
+			BlockLen:    uint32(bytesWritten),
+			OriginalLen: uint32(len(marshalledData) + BLOCK_TRAILER_SIZE),
 			BlockOffset: uint32(sstable.CurrOffset),
 			Key:         sstable.currBlock.Entries[0].internalKey.Key,
 			Lsn:         sstable.currBlock.Entries[0].internalKey.Lsn,
 		}
 
 		sstable.sstIndex.IndexEntries = append(sstable.sstIndex.IndexEntries, indexEntry)
-		sstable.CurrOffset += uint64(sstable.currBlock.BlockLen)
+		sstable.CurrOffset += uint64(bytesWritten)
 		sstable.currBlockSize = 0
 		sstable.currBlock = &SSTBlock{
 			Entries: make([]SSTBlockEntry, 0),
@@ -197,16 +209,24 @@ func (sstable *SSTable) FinishFlush() {
 	if sstable.currBlockSize > 0 {
 		sstable.currBlock.EntryCount = uint32(len(sstable.currBlock.Entries))
 
-		marshalledData := MarshalSSTDataBlock(sstable.currBlock)
-		sstable.bufWriter.Write(marshalledData)
+		marshalledData, entryCount := MarshalSSTDataBlock(sstable.currBlock)
+		sstable.currBlock.EntryCount = entryCount
 
+		finalBytesToWrite := sstable.encodeAndUpdateBlockData(marshalledData)
+
+		bytesWritten, err := sstable.bufWriter.Write(finalBytesToWrite)
+		if err != nil {
+			//log
+			return
+		}
 		indexEntry := SSTIndexEntry{
-			BlockLen:    sstable.currBlock.BlockLen,
+			BlockLen:    uint32(bytesWritten),
+			OriginalLen: uint32(len(marshalledData) + BLOCK_TRAILER_SIZE),
 			BlockOffset: uint32(sstable.CurrOffset),
 			Key:         sstable.currBlock.Entries[0].internalKey.Key,
 			Lsn:         sstable.currBlock.Entries[0].internalKey.Lsn,
 		}
-		sstable.CurrOffset += uint64(sstable.currBlock.BlockLen)
+		sstable.CurrOffset += uint64(bytesWritten)
 
 		if sstable.sstIndex == nil {
 			sstable.sstIndex = &SSTIndex{
@@ -228,7 +248,7 @@ func (sstable *SSTable) FinishFlush() {
 		version:     VERSION,
 	}
 	marshalledFooterData := MarshalSSTFooter(sstFooter)
-	sstable.SstSize = sstable.CurrOffset + uint64(sstable.sstIndex.IndexSize) + FOOTER_SIZE_BYTES
+	sstable.SstSize = sstable.CurrOffset + uint64(sstable.sstIndex.IndexSize) + INDEX_FOOTER_SIZE_BYTES
 
 	sstable.bufWriter.Write(marshalledFooterData)
 	sstable.bufWriter.Flush()
@@ -240,6 +260,33 @@ func compareInternalKey(key []byte, lsn constants.LsnType, targetKey []byte, tar
 		return c
 	}
 	return cmp.Compare(targetLsn, lsn)
+}
+
+func (sstable *SSTable) encodeAndUpdateBlockData(marshalledData []byte) []byte {
+
+	compressedBytes := compressBlock(marshalledData, sstable.compressedBuff)
+	footerBytes := make([]byte, BLOCK_TRAILER_SIZE)
+	binary.LittleEndian.PutUint32(footerBytes[:ENTRY_COUNT_SIZE], sstable.currBlock.EntryCount)
+
+	var finalBytesToWrite []byte
+	if len(compressedBytes) < len(marshalledData) {
+		sstable.currBlock.compressionType = constants.ZSTD
+		footerBytes[ENTRY_COUNT_SIZE] = byte(sstable.currBlock.compressionType)
+
+		finalBytesToWrite = append(compressedBytes, footerBytes...)
+
+	} else {
+		sstable.currBlock.compressionType = constants.NONE
+		footerBytes[ENTRY_COUNT_SIZE] = byte(sstable.currBlock.compressionType)
+		finalBytesToWrite = append(marshalledData, footerBytes...)
+	}
+
+	checksumStart := len(finalBytesToWrite) - CHECKSUM_SIZE
+	checksum := crc64.Checksum(finalBytesToWrite[:checksumStart], crc64Table)
+	binary.LittleEndian.PutUint64(finalBytesToWrite[checksumStart:], checksum)
+	sstable.currBlock.Checksum = checksum
+
+	return finalBytesToWrite
 }
 
 func (sstIndex *SSTIndex) FindBlock(key []byte, snapshotLsn constants.LsnType) (int32, bool) {
@@ -301,7 +348,7 @@ func (sstBlock *SSTBlock) SearchForRange(key []byte, snapshotLsn constants.LsnTy
 	return int32(i), i < len(entries)
 }
 
-func (sstableRead *SSTableRead) LoadBlock(sstFile *os.File, blockOffset uint32, blockLen uint32) (*SSTBlock, error) {
+func (sstableRead *SSTableRead) LoadBlock(sstFile *os.File, blockOffset uint32, blockLen uint32, originalLen uint32) (*SSTBlock, error) {
 	if blockLen < BLOCK_TRAILER_SIZE {
 		return nil, fmt.Errorf("sst %d: block at offset %d is too small (%d bytes)", sstableRead.SstFileNum, blockOffset, blockLen)
 	}
@@ -317,7 +364,21 @@ func (sstableRead *SSTableRead) LoadBlock(sstFile *os.File, blockOffset uint32, 
 		return nil, fmt.Errorf("sst %d: block at offset %d checksum mismatch", sstableRead.SstFileNum, blockOffset)
 	}
 
-	return UnMarshalSSTableBlock(blockBytes)
+	decompressedBlockBytes := make([]byte, 0, originalLen)
+	compressionType := constants.CompressionType(blockBytes[checksumStart-1])
+
+	if compressionType == constants.NONE {
+		return UnMarshalSSTableBlock(blockBytes)
+	}
+	decompressedBlockBytes, err := decompressBlock(blockBytes[:blockLen-BLOCK_TRAILER_SIZE], decompressedBlockBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	footerStart := blockLen - BLOCK_TRAILER_SIZE
+	decompressedBlockBytes = append(decompressedBlockBytes, blockBytes[footerStart:]...)
+
+	return UnMarshalSSTableBlock(decompressedBlockBytes)
 }
 
 // for compaction this is used for single fetch and will use page caches from OS better.
@@ -358,9 +419,30 @@ func (sstableRead *SSTableRead) LoadBlockBatch(sstFile *os.File, indexEntries []
 			return nil, fmt.Errorf("sst %d: block at offset %d checksum mismatch", sstableRead.SstFileNum, indexEntry.BlockOffset)
 		}
 
-		sstBlock, err := UnMarshalSSTableBlock(blockBytes)
-		if err != nil {
-			return nil, err
+		compressionType := constants.CompressionType(blockBytes[checksumStart-1])
+
+		var sstBlock *SSTBlock
+		var err error
+		if compressionType == constants.NONE {
+			sstBlock, err = UnMarshalSSTableBlock(blockBytes)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			decompressedBlockBytes := make([]byte, 0, indexEntry.OriginalLen)
+
+			decompressedBlockBytes, err = decompressBlock(blockBytes[:indexEntry.BlockLen-BLOCK_TRAILER_SIZE], decompressedBlockBytes)
+			if err != nil {
+				return nil, err
+			}
+
+			footerStart := indexEntry.BlockLen - BLOCK_TRAILER_SIZE
+			decompressedBlockBytes = append(decompressedBlockBytes, blockBytes[footerStart:]...)
+
+			sstBlock, err = UnMarshalSSTableBlock(decompressedBlockBytes)
+			if err != nil {
+				return nil, err
+			}
 		}
 		sstBlocks = append(sstBlocks, sstBlock)
 
@@ -385,8 +467,8 @@ func (sstableRead *SSTableRead) readFooter(sstFile *os.File) (SSTFooter, error) 
 		//log err
 		return SSTFooter{}, err
 	}
-	footerBytes := make([]byte, FOOTER_SIZE_BYTES)
-	if _, err := sstFile.ReadAt(footerBytes, stat.Size()-FOOTER_SIZE_BYTES); err != nil {
+	footerBytes := make([]byte, INDEX_FOOTER_SIZE_BYTES)
+	if _, err := sstFile.ReadAt(footerBytes, stat.Size()-INDEX_FOOTER_SIZE_BYTES); err != nil {
 		return SSTFooter{}, err
 	}
 
@@ -447,4 +529,5 @@ func (sstableRead *SSTableRead) CloseSST() {
 	if err != nil {
 		slog.Error("error closing sst file for sstableRead ", "sstFile", sstableRead.SstFile.Name(), "err", err)
 	}
+
 }

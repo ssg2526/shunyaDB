@@ -151,7 +151,11 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) error {
 		}
 		if sst == nil {
 			newFileNum := atomic.AddUint64(&storage.manifest.maxSStFileNum, 1)
-			sst = sstable.OpenSSTable(newFileNum)
+			sstOpen, err := sstable.OpenSSTable(newFileNum)
+			if err != nil {
+				return err
+			}
+			sst = sstOpen
 		}
 		prev = mIt.Key()
 		sst.FlushStream(mIt)

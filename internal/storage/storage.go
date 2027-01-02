@@ -101,6 +101,9 @@ func InitStorage() (*Storage, error) {
 		ctx:                   ctx,
 		cancel:                cancel,
 	}
+	if err := sstable.InitCompression(constants.ZSTD); err != nil {
+		return nil, err
+	}
 	initialMtQ := []memtable.Memtable{memtableObj}
 	storage.mtQPtr.Store(&initialMtQ)
 	idleFlusIntervalMs := config.ShunyaConfigs.IdleFlushIntervalMs

@@ -7,6 +7,14 @@ const (
 	DelEntry
 )
 
+type CompressionType uint8
+
+const (
+	NONE CompressionType = iota
+	ZSTD
+	// SNAPPY
+)
+
 type LookupResult uint8
 
 const (

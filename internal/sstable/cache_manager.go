@@ -15,6 +15,7 @@ type BlockCacheKey struct {
 	sstFileNum  uint64
 	blockOffset uint32
 	blockLen    uint32
+	originalLen uint32
 }
 
 func InitCacheManager() *CacheManager {
