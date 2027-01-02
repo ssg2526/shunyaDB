@@ -132,7 +132,10 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) error {
 	manifestEntry := &ManifestEntry{
 		manifestOps: make([]ManifestOp, 0),
 	}
-	prev := constants.InternalKey{Key: nil}
+	// no read, running or future, looks at the data as of an earlier LSN than this
+	oldest := storage.oldestSnapshot()
+	var prev constants.InternalKey
+	hasPrev := false
 
 	if mIt.Error() != nil {
 		err := mIt.Error()
@@ -143,26 +146,31 @@ func (storage *Storage) RunCompaction(plan *compaction.Plan) error {
 	var sst *sstable.SSTable
 
 	for mIt.Valid() && mIt.Error() == nil {
-		if (prev.Key != nil && bytes.Equal(mIt.Key().Key, prev.Key)) ||
-			(mIt.Key().EntryType == constants.DelEntry && plan.DropTombstones) {
-			prev = mIt.Key()
+		// versions of a key arrive newest first. One is unreachable if every
+		// snapshot can already see the next newer version.
+		key := mIt.Key()
+		shadowed := hasPrev && bytes.Equal(key.Key, prev.Key) && prev.Lsn <= oldest
+		// a tombstone with nothing below it can go once every snapshot sees it
+		deadTombstone := key.EntryType == constants.DelEntry && plan.DropTombstones && key.Lsn <= oldest
+		prev, hasPrev = key, true
+		if shadowed || deadTombstone {
 			mIt.Next()
 			continue
+		}
+
+		// split only between keys: files in L1 and below must not overlap, or a
+		// later compaction could push newer versions of a key below older ones
+		if sst != nil && sst.CurrOffset >= uint64(plan.TargetFileSize) && !bytes.Equal(key.Key, sst.MaxKey) {
+			sst.FinishFlush()
+			appendPutOpToManifestEntry(sst, plan.OutputLevel, manifestEntry)
+			sst.Close()
+			sst = nil
 		}
 		if sst == nil {
 			newFileNum := atomic.AddUint64(&storage.manifest.maxSStFileNum, 1)
 			sst = sstable.OpenSSTable(newFileNum)
 		}
-		prev = mIt.Key()
 		sst.FlushStream(mIt)
-
-		if sst.CurrOffset >= uint64(plan.TargetFileSize) {
-			sst.FinishFlush()
-			appendPutOpToManifestEntry(sst, plan.OutputLevel, manifestEntry)
-			sst.Close()
-
-			sst = nil
-		}
 		mIt.Next()
 	}
 

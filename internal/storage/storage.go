@@ -29,6 +29,7 @@ type Storage struct {
 	delOldWalSegTicker    *time.Ticker
 	manifest              *Manifest
 	visibleLsn            atomic.Uint64
+	snapshots             snapshotTracker
 	writeCoordinator      *WriteCooridinator
 	cacheManager          *sstable.CacheManager
 	picker                CompactionPicker
@@ -173,7 +174,8 @@ func (storage *Storage) addMemTable() memtable.Memtable {
 }
 
 func (storage *Storage) Get(key []byte) ([]byte, error) {
-	lsn := constants.LsnType(storage.visibleLsn.Load())
+	lsn := storage.acquireSnapshot()
+	defer storage.releaseSnapshot(lsn)
 	curMtQ := *storage.mtQPtr.Load()
 	for i := len(curMtQ) - 1; i >= 0; i-- {
 		data, lookupResult := curMtQ[i].Get(key, lsn)
@@ -217,7 +219,8 @@ func (storage *Storage) Get(key []byte) ([]byte, error) {
 }
 
 func (storage *Storage) Range(startKey []byte, endKey []byte, limit int) constants.RangeResponse {
-	lsnSnapshot := constants.LsnType(storage.visibleLsn.Load())
+	lsnSnapshot := storage.acquireSnapshot()
+	defer storage.releaseSnapshot(lsnSnapshot)
 
 	curMtQ := *storage.mtQPtr.Load()
 	manifestVersion := storage.manifest.AcquireRef()
